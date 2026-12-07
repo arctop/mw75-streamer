@@ -76,6 +76,12 @@ docs = [
 [tool.uv]
 default-groups = ["dev"]
 
+# The docs toolchain pulls in soupsieve (furo -> beautifulsoup4), whose releases
+# without known vulnerabilities need Python 3.11.5+. Without this setting the lock
+# would also pin a vulnerable soupsieve for Python 3.11.0-3.11.4.
+[tool.uv.dependency-groups]
+docs = { requires-python = ">=3.11.5" }
+
 [tool.hatch.build.targets.wheel]
 packages = ["mw75_streamer"]
 
