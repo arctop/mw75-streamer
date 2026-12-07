@@ -61,7 +61,7 @@ CHECKSUM_ERROR_REPORT_INTERVAL: Final[int] = 100  # Report every N invalid packe
 # BLE (GAIA) responses: [0x09, 0x9A, <command id high>, <command id low>, <payload>...]
 GAIA_VENDOR_ID: Final[int] = 0x099A
 BLE_SUCCESS_CODE: Final[int] = 0xF1
-# Status byte of a raw-mode acknowledgement when the headset could not start streaming
+# Status byte of a raw-mode acknowledgment when the headset could not start streaming
 BLE_FAILURE_CODE: Final[int] = 0xF0
 BLE_EEG_COMMAND: Final[int] = 0x60
 BLE_RAW_MODE_COMMAND: Final[int] = 0x41

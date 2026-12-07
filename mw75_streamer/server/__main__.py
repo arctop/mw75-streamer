@@ -100,7 +100,7 @@ WebSocket Protocol:
     except KeyboardInterrupt:
         logger.info("\nServer stopped by user (Ctrl+C)")
     except asyncio.CancelledError:
-        logger.info("\nServer cancelled")
+        logger.info("\nServer canceled")
     except Exception as e:
         logger.error(f"Server error: {e}")
         sys.exit(1)

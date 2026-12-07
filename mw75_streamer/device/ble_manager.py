@@ -42,7 +42,7 @@ class GaiaResponse:
     """A GAIA frame received on the MW75 status characteristic"""
 
     command_id: int
-    """16-bit command id as received (acknowledgements may set extra high bits)"""
+    """16-bit command id as received (acknowledgments may set extra high bits)"""
     payload: bytes
 
     @property
@@ -74,10 +74,10 @@ class ActivationState:
     """
     What the headset reported while the activation commands were sent
 
-    Acknowledgements are informational. The headset may answer the enable-EEG
-    command with any status, and the raw-mode acknowledgement may arrive late
+    Acknowledgments are informational. The headset may answer the enable-EEG
+    command with any status, and the raw-mode acknowledgment may arrive late
     or not at all; the headset streams regardless. Only an explicit failure
-    status (``BLE_FAILURE_CODE``) on the raw-mode acknowledgement means that
+    status (``BLE_FAILURE_CODE``) on the raw-mode acknowledgment means that
     streaming could not start.
     """
 
@@ -197,7 +197,7 @@ class BLEManager:
             await self._send_activation_sequence()
 
             self.logger.info(
-                "Activation acknowledgements: "
+                "Activation acknowledgments: "
                 f"EEG={'yes' if state.eeg_acknowledged else 'no'}, "
                 f"raw mode={'yes' if state.raw_mode_acknowledged else 'no'}"
             )

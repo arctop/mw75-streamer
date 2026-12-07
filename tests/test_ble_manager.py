@@ -59,7 +59,7 @@ def test_parses_vendor_frame() -> None:
     assert response.payload == bytes([0xF1, 0x55])
 
 
-def test_acknowledgement_flag_in_the_high_byte_keeps_the_command() -> None:
+def test_acknowledgment_flag_in_the_high_byte_keeps_the_command() -> None:
     assert _response("09 9a 07 60 f1 01").command == 0x60
 
 
@@ -72,14 +72,14 @@ def test_rejects_short_or_foreign_frames(frame: str) -> None:
 
 
 @pytest.mark.parametrize("frame", ["09 9a 03 60 f1 01", "09 9a 07 60 00", "09 9a 03 60"])
-def test_any_enable_eeg_acknowledgement_counts(frame: str) -> None:
+def test_any_enable_eeg_acknowledgment_counts(frame: str) -> None:
     state = ActivationState()
     state.update(_response(frame))
     assert state.eeg_acknowledged
 
 
 @pytest.mark.parametrize("frame", ["09 9a 03 41 f1", "09 9a 03 41 01", "09 9a 07 41"])
-def test_raw_mode_acknowledgement_with_any_status_counts(frame: str) -> None:
+def test_raw_mode_acknowledgment_with_any_status_counts(frame: str) -> None:
     state = ActivationState()
     state.update(_response(frame))
     assert state.raw_mode_acknowledged and not state.raw_mode_failed

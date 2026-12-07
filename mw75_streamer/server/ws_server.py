@@ -321,7 +321,7 @@ class MW75WebSocketServer:
                 self.data_timeout_task = None
                 self.last_packet_time = None
 
-                # Stop RFCOMM streaming if active (before cancelling task)
+                # Stop RFCOMM streaming if active (before canceling task)
                 if self.device and self.device.rfcomm_manager:
                     self.device.rfcomm_manager.stop()
                     await asyncio.sleep(0.1)  # Let the streaming loop exit gracefully
@@ -621,7 +621,7 @@ class MW75WebSocketServer:
             exclude=websocket,
         )
 
-        # Send acknowledgement to sender
+        # Send acknowledgment to sender
         await self._send_to_client(
             websocket,
             msg_type="command_ack",
@@ -1203,7 +1203,7 @@ class MW75WebSocketServer:
                         return
 
         except asyncio.CancelledError:
-            self.logger.debug("Data timeout monitor cancelled")
+            self.logger.debug("Data timeout monitor canceled")
         except Exception as e:
             self.logger.error(f"Error in data timeout monitor: {e}")
 
