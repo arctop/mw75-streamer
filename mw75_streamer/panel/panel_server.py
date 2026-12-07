@@ -1,210 +1,217 @@
 """
-Panel WebSocket relay for MW75 streamer
+Panel server for ``mw75-streamer --browser``
 
-Broadcasts EEG data, runtime statistics, and log messages to connected
-browser clients (e.g., panel.html). Sends data only when clients are
-connected and releases resources on disconnect.
+Serves the browser dashboard over HTTP (``GET /``) and relays EEG packets,
+runtime statistics, device state and log records to connected browsers over a
+WebSocket on the same port (``/ws``). The server runs on its own event loop
+thread; the streaming path only hands messages over, from any thread.
 """
 
 import asyncio
 import json
 import logging
-from typing import Set, Optional, Dict, Any
 import threading
+from typing import Any
 
-# WebSocket imports with fallback
-try:
-    import websockets
-
-    WEBSOCKETS_AVAILABLE = True
-except ImportError:  # pragma: no cover - optional dependency
-    WEBSOCKETS_AVAILABLE = False
-    websockets = None  # type: ignore
+from websockets.asyncio.server import Server, ServerConnection, broadcast, serve
+from websockets.exceptions import ConnectionClosed
 
 from ..utils.logging import get_logger
+from ..web import DEFAULT_WS_PATH, browser_url, dashboard_request_handler
+
+QUEUE_SIZE = 4096  # about 8 s of EEG at 500 Hz; newer messages are dropped beyond this
+START_TIMEOUT = 5.0  # seconds to wait for the background server to start
 
 
 class PanelServer:
-    """Minimal WebSocket relay for browser panel."""
+    """Serves the dashboard and relays streamer data to connected browsers"""
 
     def __init__(self, host: str = "localhost", port: int = 8090):
+        """
+        Initialize the panel server
+
+        Args:
+            host: Host to bind to
+            port: Port for both the dashboard page and its WebSocket (0 picks a free one)
+        """
         self.host = host
         self.port = port
         self.logger = get_logger(__name__)
-        self.server: Optional[Any] = None
-        self.clients: Set[Any] = set()
-        self._lock = asyncio.Lock()
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._queue: Optional[asyncio.Queue] = None
-        self._dispatch_task: Optional[asyncio.Task] = None
-        self._thread: Optional[threading.Thread] = None
+        self.server: Server | None = None
+        self.clients: set[ServerConnection] = set()
+        self.dropped_messages = 0
+        self._device: dict[str, Any] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._queue: asyncio.Queue[dict[str, Any]] | None = None
+        self._dispatch_task: asyncio.Task[None] | None = None
+        self._thread: threading.Thread | None = None
 
-        if not WEBSOCKETS_AVAILABLE:
-            raise ImportError("websockets library not found. Install with: pip install websockets")
+    @property
+    def url(self) -> str:
+        """Address of the dashboard page"""
+        return browser_url(self.host, self.port)
 
     async def start(self) -> None:
-        """Start the WebSocket server in the current event loop."""
-
-        async def handler(websocket: Any, path: Any = None) -> None:
-            await self._on_connect(websocket)
-            try:
-                # Keep the connection open until closed by client
-                await websocket.wait_closed()
-            finally:
-                await self._on_disconnect(websocket)
-
+        """Start the server in the current event loop"""
         self._loop = asyncio.get_running_loop()
-        self.server = await websockets.serve(handler, self.host, self.port)
-        # Start dispatcher
-        self._queue = asyncio.Queue()
+        self._queue = asyncio.Queue(maxsize=QUEUE_SIZE)
+        self.server = await serve(
+            self._handle_client,
+            self.host,
+            self.port,
+            process_request=dashboard_request_handler(
+                DEFAULT_WS_PATH,
+                origin_hint="Only pages served by this computer may connect to the dashboard.",
+            ),
+        )
+        if self.port == 0:  # an ephemeral port was requested; report the real one
+            self.port = self.server.sockets[0].getsockname()[1]
         self._dispatch_task = asyncio.create_task(self._dispatcher())
-        self.logger.info(f"Panel server listening on ws://{self.host}:{self.port}/panel")
+        self.logger.info(f"Dashboard available at {self.url}")
 
     async def stop(self) -> None:
-        """Stop the WebSocket server and disconnect clients."""
-        # Stop dispatcher first
+        """Stop the server and disconnect clients"""
         if self._dispatch_task:
             self._dispatch_task.cancel()
             try:
                 await self._dispatch_task
             except asyncio.CancelledError:
                 pass
-            except Exception:
-                pass
-            finally:
-                self._dispatch_task = None
+            self._dispatch_task = None
 
         if self.server:
             self.logger.info("Stopping panel server...")
             self.server.close()
             await self.server.wait_closed()
             self.server = None
-
-        # Close any remaining client connections
-        if self.clients:
-            to_close = list(self.clients)
-            for ws in to_close:
-                try:
-                    await ws.close()
-                except Exception:
-                    pass
-            self.clients.clear()
-        self.logger.info("Panel server stopped")
+            self.logger.info("Panel server stopped")
+        self.clients.clear()
 
     def start_background(self) -> None:
-        """Start the server on a dedicated event loop thread."""
+        """
+        Start the server on a dedicated event loop thread
+
+        Raises:
+            OSError: if the server cannot listen (for example, the port is in use)
+            RuntimeError: if the server does not start within ``START_TIMEOUT``
+        """
         if self._thread and self._thread.is_alive():
             return
 
-        def _run() -> None:
+        started = threading.Event()
+        errors: list[BaseException] = []
+
+        def run() -> None:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             try:
-                loop.run_until_complete(self.start())
-                loop.run_forever()
-            finally:
                 try:
-                    loop.run_until_complete(self.stop())
-                except Exception:
-                    pass
+                    loop.run_until_complete(self.start())
+                except BaseException as e:  # reported to the caller below
+                    errors.append(e)
+                    self._loop = None
+                    return
+                finally:
+                    started.set()
+                loop.run_forever()
+                loop.run_until_complete(self.stop())
+            finally:
                 loop.close()
 
-        self._thread = threading.Thread(target=_run, daemon=True)
+        self._thread = threading.Thread(target=run, daemon=True, name="PanelServer")
         self._thread.start()
+        if not started.wait(START_TIMEOUT):
+            raise RuntimeError("The dashboard server did not start in time")
+        if errors:
+            self._thread.join()
+            self._thread = None
+            raise errors[0]
 
     def stop_background(self) -> None:
-        """Stop the background server thread cleanly."""
-        if not self._loop:
+        """Stop the background server thread"""
+        loop, thread = self._loop, self._thread
+        if loop is None or thread is None:
             return
         try:
-            fut = asyncio.run_coroutine_threadsafe(self.stop(), self._loop)
-            fut.result(timeout=2.0)
-        except Exception:
+            loop.call_soon_threadsafe(loop.stop)
+        except RuntimeError:
+            pass  # loop already closed
+        thread.join(timeout=5.0)
+        self._thread = None
+        self._loop = None
+
+    async def _handle_client(self, websocket: ServerConnection) -> None:
+        self.clients.add(websocket)
+        self.logger.info(f"Panel client connected ({len(self.clients)} active client(s))")
+        try:
+            if self._device:
+                await websocket.send(json.dumps({"type": "device", **self._device}))
+            async for _message in websocket:
+                pass  # the dashboard does not send commands to the panel
+        except ConnectionClosed:
             pass
         finally:
-            try:
-                if self._loop and self._loop.is_running():
-                    self._loop.call_soon_threadsafe(self._loop.stop)
-            except Exception:
-                pass
-            if self._thread:
-                self._thread.join(timeout=2.0)
-                self._thread = None
-
-    async def _on_connect(self, websocket: Any) -> None:
-        async with self._lock:
-            self.clients.add(websocket)
-        self.logger.info(f"Panel client connected ({len(self.clients)} active client(s))")
-
-    async def _on_disconnect(self, websocket: Any) -> None:
-        async with self._lock:
-            if websocket in self.clients:
-                self.clients.remove(websocket)
-        self.logger.info(f"Panel client disconnected ({len(self.clients)} active client(s))")
-
-    def _has_clients(self) -> bool:
-        return len(self.clients) > 0
-
-    async def _broadcast(self, payload: Dict[str, Any]) -> None:
-        if not self._has_clients():
-            return
-        message = json.dumps(payload)
-        disconnected = set()
-        for client in list(self.clients):
-            try:
-                await client.send(message)
-            except Exception:
-                disconnected.add(client)
-        if disconnected:
-            async with self._lock:
-                self.clients -= disconnected
+            self.clients.discard(websocket)
+            self.logger.info(f"Panel client disconnected ({len(self.clients)} active client(s))")
 
     async def _dispatcher(self) -> None:
-        """Background task that drains the queue and broadcasts to clients."""
+        """Drain the queue and broadcast each message to the connected clients"""
         assert self._queue is not None
         while True:
             payload = await self._queue.get()
-            try:
-                await self._broadcast(payload)
-            except Exception:
-                pass
-            finally:
-                self._queue.task_done()
+            if self.clients:
+                broadcast(self.clients, json.dumps(payload))
 
-    def _enqueue(self, payload: Dict[str, Any]) -> None:
-        """Thread-safe enqueue of a payload for broadcast."""
-        if not self._queue or not self._loop:
+    def _put(self, payload: dict[str, Any]) -> None:
+        """Queue a message; runs on the server loop"""
+        if self._queue is None or not self.clients:
             return
         try:
-            if asyncio.get_event_loop() is self._loop and self._loop.is_running():
-                # Same loop context
-                try:
-                    self._queue.put_nowait(payload)
-                except asyncio.QueueFull:
-                    pass
-            else:
-                # From another thread
-                asyncio.run_coroutine_threadsafe(self._queue.put(payload), self._loop)
-        except Exception:
-            pass
+            self._queue.put_nowait(payload)
+        except asyncio.QueueFull:
+            self.dropped_messages += 1
 
-    def publish_eeg(self, packet: Dict[str, Any]) -> None:
-        """Schedule sending EEG packet to clients."""
-        if not self._has_clients():
+    def _call_on_loop(self, callback: Any, *args: Any) -> None:
+        """Run ``callback`` on the server loop; safe from any thread"""
+        loop = self._loop
+        if loop is None:
             return
-        self._enqueue({"type": "eeg_data", **packet})
+        try:
+            loop.call_soon_threadsafe(callback, *args)
+        except RuntimeError:
+            pass  # loop closed during shutdown
 
-    def publish_stats(self, stats: Dict[str, Any]) -> None:
-        """Schedule sending aggregated stats to clients."""
-        if not self._has_clients():
-            return
-        self._enqueue({"type": "stats", **stats})
+    def _update_device(self, info: dict[str, Any]) -> None:
+        self._device.update(info)
+        self._put({"type": "device", **self._device})
 
-    def publish_log(self, record: Dict[str, Any]) -> None:
-        """Schedule sending a log record to clients."""
-        if not self._has_clients():
-            return
-        self._enqueue({"type": "log", **record})
+    def publish_eeg(self, packet: dict[str, Any]) -> None:
+        """Send an EEG packet (``EEGPacket.to_dict()``) to the dashboards"""
+        if self.clients:
+            self._call_on_loop(self._put, {"type": "eeg_data", **packet})
+
+    def publish_stats(self, stats: dict[str, Any]) -> None:
+        """Send runtime statistics to the dashboards"""
+        if self.clients:
+            self._call_on_loop(self._put, {"type": "stats", **stats})
+
+    def publish_log(self, record: dict[str, Any]) -> None:
+        """Send a log record to the dashboards"""
+        if self.clients:
+            self._call_on_loop(self._put, {"type": "log", **record})
+
+    def publish_device(self, **info: Any) -> None:
+        """
+        Update the headset state shown by the dashboards
+
+        Fields are merged into the current state, which new clients receive on
+        connect: ``state``, ``name``, ``address``, ``battery_level``, ``mock``
+        and ``version``.
+        """
+        if self._loop is None:
+            self._device.update(info)
+        else:
+            self._call_on_loop(self._update_device, info)
 
 
 class WebSocketLogHandler(logging.Handler):

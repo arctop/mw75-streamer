@@ -1,87 +1,84 @@
-MW75 EEG Streamer Documentation
-=================================
+MW75 EEG Streamer
+=================
 
-**MW75 EEG Streamer** is a Python package for streaming real-time EEG data from MW75 Neuro headphones. It provides a clean, modular architecture with support for multiple output formats including WebSocket, CSV, and Lab Streaming Layer (LSL).
+**mw75-streamer** streams 12-channel EEG (nominal 500 Hz) from Master & Dynamic
+MW75 Neuro headphones to CSV files, WebSocket clients, Lab Streaming Layer (LSL),
+a live browser dashboard, or your own Python code. It is open source (MIT) and
+developed by `Arctop <https://arctop.com>`_.
+
+Try it without a headset (`uv <https://docs.astral.sh/uv/>`_ runs it without
+installing anything):
+
+.. code-block:: bash
+
+   uvx mw75-streamer --mock --browser
 
 .. toctree::
    :maxdepth: 2
-   :caption: Contents:
+   :caption: Contents
 
    installation
    quickstart
    server
-   api
    protocol
    troubleshooting
+   api
 
-Key Features
-------------
+Features
+--------
 
-⚡ **High-Speed Streaming**
-   Real-time EEG data streaming at expected ~500Hz with minimal latency
+- **12 EEG channels plus REF and DRL** in microvolts, with checksum validation,
+  dropped-packet counting and lead-off detection
+- **Outputs**: CSV, WebSocket JSON, LSL, stdout and Python callbacks, alone or combined
+- **Browser dashboard**: live EEG traces, per-channel lead-off status, packet rate and
+  drops, battery and device state, and logs, in a light or dark theme; a single
+  self-contained page that works offline
+- **Remote-control server**: a WebSocket API that lets other applications connect,
+  stream and disconnect the headset
+- **Mock device**: synthetic data on any operating system, for development and CI
+  without hardware
 
-🔄 **Multiple Output Formats**
-   Stream to WebSocket, CSV files, Lab Streaming Layer (LSL), or stdout
-
-🧠 **MW75 Neuro Integration**
-   Seamless integration with MW75 Neuro headphones using BLE activation
-
-📊 **Data Validation**
-   Built-in packet validation, checksum verification, and automatic conversion to microvolts
-
-🔧 **Modular Architecture**
-   Clean, modular codebase with type safety and comprehensive logging
-
-🔬 **Research Ready**
-   Perfect for neuroscience research, BCI development, and real-time brain signal analysis
-
-Quick Installation
-------------------
-
-.. code-block:: bash
-
-   # Install from PyPI (recommended)
-   uv pip install "mw75-streamer[all]"
-
-   # For LSL support on macOS
-   brew install labstreaminglayer/tap/lsl
-   export DYLD_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_LIBRARY_PATH"
-
-Quick Usage
+Quick usage
 -----------
 
 .. code-block:: bash
 
-   # Basic streaming
-   python -m mw75_streamer --csv eeg.csv
-   python -m mw75_streamer --ws ws://localhost:8080
-   python -m mw75_streamer --lsl MW75_EEG
+   pip install mw75-streamer
 
-   # Combined outputs
-   python -m mw75_streamer --csv eeg.csv --ws ws://localhost:8080
+   mw75-streamer --browser                    # live dashboard at http://localhost:8090/
+   mw75-streamer --csv eeg.csv                # write a CSV file
+   mw75-streamer --ws ws://localhost:8080     # send JSON packets to a WebSocket server
+   mw75-streamer --lsl MW75_EEG               # publish an LSL stream (needs the lsl extra)
+   mw75-server                                # remote-control server on ws://localhost:8080
 
-Platform Support
+Add ``--mock`` to any of these commands to use synthetic data instead of the headset.
+
+Platform support
 ----------------
 
-Supported on **macOS** (IOBluetooth via PyObjC) and **Windows 11** (standard library Bluetooth sockets) for real devices. Linux supports mock mode only; native Linux support is planned for a future release.
+==============  ============================  ================
+Platform        Streaming from the headset    ``--mock``
+==============  ============================  ================
+macOS           Yes                           Yes
+Windows 11      Yes                           Yes
+Linux           Not yet                       Yes
+==============  ============================  ================
 
-Requirements
-------------
+Python 3.11 or newer is required. Linux has no RFCOMM implementation yet;
+contributions are welcome, see
+`CONTRIBUTING.md <https://github.com/arctop/mw75-streamer/blob/main/CONTRIBUTING.md>`_.
 
-* macOS or Windows 11
-* Python 3.10+
-* MW75 Neuro headphones paired in the system Bluetooth settings
-* Optional: WebSocket clients, LSL applications for real-time data consumption
-
-Project Links
+Project links
 -------------
 
-* `GitHub Repository <https://github.com/arctop/mw75-streamer>`_
-* `Issue Tracker <https://github.com/arctop/mw75-streamer/issues>`_
-* `Arctop Website <https://arctop.com>`_
+- `GitHub repository <https://github.com/arctop/mw75-streamer>`_
+- `Issue tracker <https://github.com/arctop/mw75-streamer/issues>`_
+- `Package on PyPI <https://pypi.org/project/mw75-streamer/>`_
+- `Changelog <https://github.com/arctop/mw75-streamer/blob/main/CHANGELOG.md>`_
+- `Arctop <https://arctop.com>`_
 
-Indices and tables
-==================
+Indices
+-------
 
-* :ref:`genindex`
-* :ref:`modindex`
+- :ref:`genindex`
+- :ref:`modindex`

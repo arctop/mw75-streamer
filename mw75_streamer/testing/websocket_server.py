@@ -6,22 +6,22 @@ Provides WebSocket test servers for validating EEG streaming functionality.
 
 import asyncio
 import json
-import time
 import sys
-import os
+import threading
+import time
 import webbrowser
+from collections.abc import Collection
 from datetime import datetime
-from typing import Set, Optional, Any, List, Dict, Union
+from typing import Any
 
-# WebSocket imports with fallback
-try:
-    import websockets
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
 
-    WEBSOCKETS_AVAILABLE = True
-except ImportError:
-    WEBSOCKETS_AVAILABLE = False
-
+from ..data.packet_processor import is_lead_off
 from ..utils.logging import get_logger
+from ..web import browser_url, dashboard_request_handler
+
+BROWSER_PATH = "/browser"  # WebSocket path for dashboards; every other path is a streamer
 
 
 class SimpleWebSocketServer:
@@ -41,9 +41,6 @@ class SimpleWebSocketServer:
         self.verbose = verbose
         self.packet_count = 0
         self.logger = get_logger(__name__)
-
-        if not WEBSOCKETS_AVAILABLE:
-            raise ImportError("websockets library not found. Install with: pip install websockets")
 
     async def handle_connection(self, websocket: Any) -> None:
         """Handle WebSocket connections"""
@@ -82,7 +79,7 @@ class SimpleWebSocketServer:
                 except json.JSONDecodeError:
                     self.logger.error(f"Invalid JSON in packet #{self.packet_count}")
 
-        except websockets.exceptions.ConnectionClosed:
+        except ConnectionClosed:
             self.logger.info(f"Connection closed. Total packets received: {self.packet_count}")
 
     async def start(self) -> None:
@@ -90,10 +87,10 @@ class SimpleWebSocketServer:
         self.logger.info("Simple MW75 EEG WebSocket Test Server")
         self.logger.info(f"Starting on ws://{self.host}:{self.port}")
         self.logger.info("Connect with:")
-        self.logger.info(f"   python -m mw75_streamer -ws ws://{self.host}:{self.port}")
+        self.logger.info(f"   mw75-streamer --ws ws://{self.host}:{self.port}")
         self.logger.info("\n" + "=" * 70)
 
-        async with websockets.serve(self.handle_connection, self.host, self.port):
+        async with serve(self.handle_connection, self.host, self.port):
             self.logger.info(f"Server ready! Listening on ws://{self.host}:{self.port}")
             self.logger.info("Press Ctrl+C to stop")
             await asyncio.Future()  # Run forever
@@ -102,7 +99,13 @@ class SimpleWebSocketServer:
 class WebSocketTestServer:
     """Full-featured WebSocket test server with advanced statistics"""
 
-    def __init__(self, host: str = "localhost", port: int = 8080, verbose: bool = False):
+    def __init__(
+        self,
+        host: str = "localhost",
+        port: int = 8080,
+        verbose: bool = False,
+        allowed_origins: Collection[str] = (),
+    ):
         """
         Initialize advanced WebSocket server
 
@@ -110,33 +113,38 @@ class WebSocketTestServer:
             host: Host to bind to
             port: Port to listen on
             verbose: Enable detailed logging output
+            allowed_origins: Extra browser origins to accept (see
+                ``mw75_streamer.web.origin_allowed``)
         """
         self.host = host
         self.port = port
         self.verbose = verbose
+        self.allowed_origins = tuple(allowed_origins)
         self.packet_count = 0
-        self.start_time: Optional[float] = None
+        self.start_time: float | None = None
         self.last_counter = None
         self.dropped_packets = 0
-        self.browser_clients: Set = set()
-        self.packet_timestamps: List[float] = []  # Track packet arrival times for rate calculation
+        self.browser_clients: set = set()
+        self.packet_timestamps: list[float] = []  # Track packet arrival times for rate calculation
 
         # Enhanced statistics tracking
-        self.session_start_time: Optional[float] = None
-        self.first_packet_time: Optional[float] = None
-        self.last_packet_time: Optional[float] = None
+        self.session_start_time: float | None = None
+        self.first_packet_time: float | None = None
+        self.last_packet_time: float | None = None
         self.total_bytes_received = 0
-        self.channel_stats: Dict[str, Dict[str, float]] = {}  # Track min/max/avg for each channel
+        self.channel_stats: dict[str, dict[str, float]] = {}  # Track min/max/avg for each channel
         self.disconnection_events = 0
         self.json_errors = 0
         self.browser_client_count = 0
         self.peak_rate = 0.0
-        self.rate_history: List[float] = []  # Store rate samples for analysis
+        self.rate_history: list[float] = []  # Store rate samples for analysis
 
         self.logger = get_logger(__name__)
 
-        if not WEBSOCKETS_AVAILABLE:
-            raise ImportError("websockets library not found. Install with: pip install websockets")
+    @property
+    def dashboard_url(self) -> str:
+        """Address of the dashboard page served by this server"""
+        return browser_url(self.host, self.port)
 
     async def handle_client(self, websocket: Any) -> None:
         """Handle incoming WebSocket connections"""
@@ -145,7 +153,7 @@ class WebSocketTestServer:
         self.logger.info(f"Client connected: {client_address}, Path: {path}")
 
         # Determine client type based on path
-        is_browser_client = path == "/browser" or "browser" in path.lower()
+        is_browser_client = BROWSER_PATH in path.lower()
         if is_browser_client:
             self.browser_clients.add(websocket)
             self.browser_client_count += 1
@@ -159,7 +167,7 @@ class WebSocketTestServer:
                 # EEG streamer client - process incoming data
                 await self._handle_eeg_client(websocket)
 
-        except websockets.exceptions.ConnectionClosed:
+        except ConnectionClosed:
             self.logger.info(f"Client disconnected: {client_address}")
         except Exception as e:
             self.logger.error(f"Error handling client {client_address}: {e}")
@@ -172,7 +180,7 @@ class WebSocketTestServer:
         try:
             # Just keep the connection alive for browser clients
             await websocket.wait_closed()
-        except websockets.exceptions.ConnectionClosed:
+        except ConnectionClosed:
             pass
 
     async def _handle_eeg_client(self, websocket: Any) -> None:
@@ -239,7 +247,7 @@ class WebSocketTestServer:
 
         # Check for electrode disconnections and update channel statistics
         if channels:
-            disconnected_channels = [ch for ch, val in channels.items() if abs(val - 8388607) < 1]
+            disconnected_channels = [ch for ch, val in channels.items() if is_lead_off(val)]
             if disconnected_channels:
                 self.disconnection_events += len(disconnected_channels)
                 if self.verbose:
@@ -249,7 +257,7 @@ class WebSocketTestServer:
 
             # Update channel statistics for connected channels
             for ch, val in channels.items():
-                if abs(val - 8388607) >= 1:  # Not disconnected
+                if not is_lead_off(val):
                     if ch not in self.channel_stats:
                         self.channel_stats[ch] = {"min": val, "max": val, "sum": val, "count": 1}
                     else:
@@ -266,7 +274,7 @@ class WebSocketTestServer:
         counter: int,
         ref: float,
         drl: float,
-        channels: Dict[str, float],
+        channels: dict[str, float],
         feature_status: int,
     ) -> None:
         """Display detailed packet statistics"""
@@ -316,7 +324,7 @@ class WebSocketTestServer:
         for client in self.browser_clients:
             try:
                 await client.send(message)
-            except websockets.exceptions.ConnectionClosed:
+            except ConnectionClosed:
                 disconnected.add(client)
             except Exception as e:
                 self.logger.error(f"Error broadcasting to browser client: {e}")
@@ -327,12 +335,32 @@ class WebSocketTestServer:
 
     async def _handle_keyboard_input(self) -> None:
         """Handle keyboard input for server commands"""
+        loop = asyncio.get_running_loop()
+        lines: asyncio.Queue[str] = asyncio.Queue()
+
+        def read_lines() -> None:
+            # A daemon thread rather than the event loop's executor: asyncio.run()
+            # waits for executor threads at exit, so a read blocked on the terminal
+            # would keep Ctrl+C from ending the server until Enter was pressed
+            try:
+                for line in sys.stdin:
+                    loop.call_soon_threadsafe(lines.put_nowait, line)
+            except (OSError, ValueError):
+                pass
+            try:
+                loop.call_soon_threadsafe(lines.put_nowait, "")
+            except RuntimeError:
+                pass  # the event loop has already closed
+
+        threading.Thread(target=read_lines, name="stdin-commands", daemon=True).start()
+
         try:
             while True:
-                # Use asyncio to read from stdin without blocking
-                line = await asyncio.to_thread(sys.stdin.readline)
-                if not line:  # EOF
-                    break
+                line = await lines.get()
+                if not line:
+                    # No terminal input (for example, started in the background):
+                    # keep serving until interrupted
+                    await asyncio.Future()
 
                 command = line.strip().lower()
 
@@ -351,22 +379,16 @@ class WebSocketTestServer:
             pass
 
     def _open_browser(self) -> None:
-        """Open the EEG test client in the default browser"""
-        # Find the HTML test client file
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        html_file = os.path.join(current_dir, "eeg_test_client.html")
-
-        if os.path.exists(html_file):
-            file_url = f"file://{html_file}"
-            self.logger.info(f"Opening browser with EEG test client: {html_file}")
-            try:
-                webbrowser.open(file_url)
-                self.logger.info("Browser opened successfully")
-            except Exception as e:
-                self.logger.error(f"Failed to open browser: {e}")
-                self.logger.info(f"Manually open: {html_file}")
+        """Open the dashboard in the default browser"""
+        url = self.dashboard_url
+        try:
+            opened = webbrowser.open(url)
+        except webbrowser.Error:
+            opened = False
+        if opened:
+            self.logger.info(f"Dashboard opened in your browser: {url}")
         else:
-            self.logger.error(f"HTML test client not found: {html_file}")
+            self.logger.info(f"Open the dashboard in a browser: {url}")
 
     def _show_stats(self) -> None:
         """Display comprehensive session statistics"""
@@ -478,7 +500,7 @@ class WebSocketTestServer:
     def _show_help(self) -> None:
         """Show available keyboard commands"""
         self.logger.info("\nAvailable Commands:")
-        self.logger.info("   b, browser  - Open EEG test client in browser")
+        self.logger.info("   b, browser  - Open the dashboard in a browser")
         self.logger.info("   s, stats    - Display session statistics")
         self.logger.info("   h, help     - Show this help message")
         self.logger.info("   q, quit     - Stop the server")
@@ -491,15 +513,26 @@ class WebSocketTestServer:
         self.logger.info("Advanced MW75 EEG WebSocket Test Server")
         self.logger.info(f"Starting on ws://{self.host}:{self.port}")
         self.logger.info("Connect EEG streamer with:")
-        self.logger.info(f"   python -m mw75_streamer -ws ws://{self.host}:{self.port}")
-        self.logger.info("Connect browser client to:")
-        self.logger.info(f"   ws://{self.host}:{self.port}/browser")
+        self.logger.info(f"   mw75-streamer --ws ws://{self.host}:{self.port}")
+        self.logger.info(f"Dashboard: {self.dashboard_url}")
         self.logger.info("\n" + "=" * 70)
 
         # Start keyboard input handler
         keyboard_task = None
 
-        async with websockets.serve(self.handle_client, self.host, self.port):
+        async with serve(
+            self.handle_client,
+            self.host,
+            self.port,
+            process_request=dashboard_request_handler(
+                BROWSER_PATH,
+                allowed_origins=self.allowed_origins,
+                origin_hint=(
+                    "To accept it, restart mw75-test-server with --allow-origin followed by "
+                    "that origin."
+                ),
+            ),
+        ):
             self.logger.info(f"Server ready! Listening on ws://{self.host}:{self.port}")
             self.logger.info(
                 "Commands: Press 'b' for browser, 's' for stats, 'h' for help, Ctrl+C to stop"
@@ -517,57 +550,3 @@ class WebSocketTestServer:
             finally:
                 if keyboard_task and not keyboard_task.done():
                     keyboard_task.cancel()
-
-
-def main() -> None:
-    """CLI entry point for WebSocket test servers"""
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="MW75 EEG WebSocket Test Server",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-
-    parser.add_argument("--host", default="localhost", help="Host to bind to (default: localhost)")
-
-    parser.add_argument(
-        "--port", "-p", type=int, default=8080, help="Port to listen on (default: 8080)"
-    )
-
-    parser.add_argument(
-        "--advanced",
-        "-a",
-        action="store_true",
-        help="Use advanced WebSocket server with detailed statistics and browser support",
-    )
-
-    parser.add_argument(
-        "--verbose",
-        "-v",
-        action="store_true",
-        help="Enable verbose logging (packet details, stats, warnings)",
-    )
-
-    args = parser.parse_args()
-
-    try:
-        server: Union[SimpleWebSocketServer, WebSocketTestServer]
-        if args.advanced:
-            server = WebSocketTestServer(args.host, args.port, args.verbose)
-        else:
-            server = SimpleWebSocketServer(args.host, args.port, args.verbose)
-
-        asyncio.run(server.start())
-
-    except KeyboardInterrupt:
-        print("\nServer stopped by user")
-    except ImportError as e:
-        print(f"{e}")
-        sys.exit(1)
-    except Exception as e:
-        print(f"Error: {e}")
-        sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()

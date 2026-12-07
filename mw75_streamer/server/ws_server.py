@@ -14,24 +14,16 @@ import logging
 import sys
 import time
 import uuid
+from collections.abc import Collection
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any
 
-# WebSocket imports with fallback
-try:
-    import websockets
-    from websockets.legacy.server import WebSocketServerProtocol
-
-    WEBSOCKETS_AVAILABLE = True
-except ImportError:
-    WEBSOCKETS_AVAILABLE = False
-    if TYPE_CHECKING:
-        from websockets.legacy.server import WebSocketServerProtocol
-    else:
-        WebSocketServerProtocol = Any  # type: ignore[misc, assignment]
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
 
 from ..data.packet_processor import EEGPacket, PacketProcessor
 from ..utils.logging import get_logger
+from ..web import browser_url, dashboard_request_handler
 
 # Platform-specific imports
 # For type checking, always resolve through mw75_device (it picks the platform's
@@ -102,7 +94,13 @@ class WebSocketLogHandler(logging.Handler):
 class MW75WebSocketServer:
     """WebSocket server for remote MW75 device control"""
 
-    def __init__(self, host: str = "localhost", port: int = 8080, use_mock: bool = False):
+    def __init__(
+        self,
+        host: str = "localhost",
+        port: int = 8080,
+        use_mock: bool = False,
+        allowed_origins: Collection[str] = (),
+    ):
         """
         Initialize MW75 WebSocket server
 
@@ -110,10 +108,9 @@ class MW75WebSocketServer:
             host: Host to bind to
             port: Port to listen on
             use_mock: Use mock device for development (cross-platform)
+            allowed_origins: Browser origins to accept besides pages served by this
+                computer (``*`` accepts any); see ``mw75_streamer.web.origin_allowed``
         """
-        if not WEBSOCKETS_AVAILABLE:
-            raise ImportError("websockets library not found. Install with: pip install websockets")
-
         if not use_mock and MW75Device is None:
             raise RuntimeError(
                 "MW75Device not available on this platform (requires macOS or Windows)"
@@ -122,43 +119,47 @@ class MW75WebSocketServer:
         self.use_mock = use_mock
         self.host = host
         self.port = port
+        self.allowed_origins = frozenset(allowed_origins)
         self.logger = get_logger(__name__)
 
         # Client management - support multiple clients
-        self.clients: set[WebSocketServerProtocol] = set()
-        self.controlling_client: Optional[WebSocketServerProtocol] = None
+        self.clients: set[ServerConnection] = set()
+        self.controlling_client: ServerConnection | None = None
         self.client_lock = asyncio.Lock()
-        self.client_log_level: Optional[str] = None
-        self.client_heartbeats: dict[WebSocketServerProtocol, asyncio.Task] = {}
+        self.client_log_level: str | None = None
+        self.client_heartbeats: dict[ServerConnection, asyncio.Task] = {}
 
         # Device management
-        self.device: Optional[MW75Device] = None
+        self.device: MW75Device | None = None
         self.device_state = DeviceState.IDLE
-        self.device_address: Optional[str] = None
-        self.packet_processor: Optional[PacketProcessor] = None
+        self.device_address: str | None = None
+        self.packet_processor: PacketProcessor | None = None
 
         # Auto-reconnect
         self.auto_reconnect_enabled = False
-        self.reconnect_task: Optional[asyncio.Task] = None
+        self.reconnect_task: asyncio.Task | None = None
 
         # Heartbeat
         self.heartbeat_interval = 30.0  # seconds
 
         # Data streaming health monitoring
-        self.last_packet_time: Optional[float] = None
-        self.data_timeout_task: Optional[asyncio.Task] = None
+        self.last_packet_time: float | None = None
+        self.data_timeout_task: asyncio.Task | None = None
+        # Set when the data timeout monitor has reported a stall for this connection
+        self._data_timeout_reported = False
 
         # Device connection task
-        self.device_connection_task: Optional[asyncio.Task] = None
+        self.device_connection_task: asyncio.Task | None = None
+        self.mock_rfcomm_manager: MockRFCOMMManager | None = None
 
         # Logging handler
-        self.log_handler: Optional[WebSocketLogHandler] = None
+        self.log_handler: WebSocketLogHandler | None = None
 
         # Server state
-        self._server: Optional[Any] = None
+        self._server: Any | None = None
 
         # Event loop reference for thread-safe task scheduling
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     async def start(self) -> None:
         """Start the WebSocket server"""
@@ -166,6 +167,7 @@ class MW75WebSocketServer:
         print("MW75 WebSocket Server - Remote Control Mode")
         print("=" * 80)
         print(f"Starting server on ws://{self.host}:{self.port}")
+        print(f"Dashboard: {browser_url(self.host, self.port)}")
         print("Waiting for client connection...")
         print("Commands: connect, disconnect, status")
         print("Press Ctrl+C to stop server")
@@ -175,9 +177,18 @@ class MW75WebSocketServer:
         self._loop = asyncio.get_running_loop()
 
         try:
-            # fmt: off
-            async with websockets.serve(self._handle_client, self.host, self.port) as server:  # type: ignore[arg-type]
-                # fmt: on
+            async with serve(
+                self._handle_client,
+                self.host,
+                self.port,
+                process_request=dashboard_request_handler(
+                    allowed_origins=self.allowed_origins,
+                    origin_hint=(
+                        "To accept it, restart mw75-server with --allow-origin followed by "
+                        "that origin."
+                    ),
+                ),
+            ) as server:
                 self._server = server
                 print(f"Server ready! Listening on ws://{self.host}:{self.port}")
                 print()
@@ -200,7 +211,7 @@ class MW75WebSocketServer:
 
         print("Server shutdown complete")
 
-    async def _handle_client(self, websocket: WebSocketServerProtocol) -> None:
+    async def _handle_client(self, websocket: ServerConnection) -> None:
         """Handle incoming WebSocket client connection"""
         client_address = f"{websocket.remote_address[0]}:{websocket.remote_address[1]}"
 
@@ -232,10 +243,7 @@ class MW75WebSocketServer:
             async for message in websocket:
                 try:
                     # Handle both str and bytes messages
-                    if isinstance(message, bytes):
-                        message_str = message.decode("utf-8")
-                    else:
-                        message_str = message
+                    message_str = message.decode("utf-8") if isinstance(message, bytes) else message
                     await self._process_client_message(message_str, websocket)
                 except Exception as e:
                     self.logger.error(f"Error processing message: {e}")
@@ -249,7 +257,7 @@ class MW75WebSocketServer:
                         },
                     )
 
-        except websockets.exceptions.ConnectionClosed:
+        except ConnectionClosed:
             print(f"Client disconnected: {client_address}")
             self.logger.info(f"Client disconnected: {client_address}")
         except Exception as e:
@@ -260,7 +268,7 @@ class MW75WebSocketServer:
             await self._cleanup_client(websocket)
 
     @staticmethod
-    async def _cancel_task(task: Optional[asyncio.Task]) -> None:
+    async def _cancel_task(task: asyncio.Task | None) -> None:
         """Cancel an asyncio task gracefully"""
         if task and not task.done():
             task.cancel()
@@ -269,7 +277,7 @@ class MW75WebSocketServer:
             except asyncio.CancelledError:
                 pass
 
-    async def _cleanup_client(self, websocket: WebSocketServerProtocol) -> None:
+    async def _cleanup_client(self, websocket: ServerConnection) -> None:
         """Clean up individual client connection and associated resources"""
         async with self.client_lock:
             # Remove client from set
@@ -315,10 +323,12 @@ class MW75WebSocketServer:
                 self.data_timeout_task = None
                 self.last_packet_time = None
 
-                # Stop RFCOMM streaming if active (before cancelling task)
+                # Stop RFCOMM streaming if active (before canceling task)
                 if self.device and self.device.rfcomm_manager:
                     self.device.rfcomm_manager.stop()
                     await asyncio.sleep(0.1)  # Let the streaming loop exit gracefully
+                if self.mock_rfcomm_manager:
+                    self.mock_rfcomm_manager.stop()
 
                 # Cancel device connection task (its finally block will handle cleanup)
                 await self._cancel_task(self.device_connection_task)
@@ -345,9 +355,7 @@ class MW75WebSocketServer:
                 self.client_log_level = None
                 self.logger.info("All clients disconnected - cleanup complete")
 
-    async def _process_client_message(
-        self, message: str, websocket: WebSocketServerProtocol
-    ) -> None:
+    async def _process_client_message(self, message: str, websocket: ServerConnection) -> None:
         """Process incoming message from client"""
         try:
             data = json.loads(message)
@@ -418,9 +426,9 @@ class MW75WebSocketServer:
 
     async def _handle_connect_command(
         self,
-        data: Dict[str, Any],
-        request_id: Optional[str],
-        websocket: WebSocketServerProtocol,
+        data: dict[str, Any],
+        request_id: str | None,
+        websocket: ServerConnection,
     ) -> None:
         """Handle connect command from client"""
         # Check if another client has control
@@ -505,9 +513,9 @@ class MW75WebSocketServer:
 
     async def _handle_disconnect_command(
         self,
-        _data: Dict[str, Any],
-        request_id: Optional[str],
-        websocket: WebSocketServerProtocol,
+        _data: dict[str, Any],
+        request_id: str | None,
+        websocket: ServerConnection,
     ) -> None:
         """Handle disconnect command from client"""
         # Check if this client has control
@@ -538,7 +546,7 @@ class MW75WebSocketServer:
         )
 
         # Disconnect device
-        if self.device and self.device_state in [
+        if (self.device or self.mock_rfcomm_manager) and self.device_state in [
             DeviceState.CONNECTED,
             DeviceState.CONNECTING,
         ]:
@@ -557,9 +565,9 @@ class MW75WebSocketServer:
 
     async def _handle_status_command(
         self,
-        _data: Dict[str, Any],
-        request_id: Optional[str],
-        websocket: WebSocketServerProtocol,
+        _data: dict[str, Any],
+        request_id: str | None,
+        websocket: ServerConnection,
     ) -> None:
         """Handle status command from client"""
         status_info = {
@@ -580,7 +588,7 @@ class MW75WebSocketServer:
         )
 
     async def _handle_ping_command(
-        self, request_id: Optional[str], websocket: WebSocketServerProtocol
+        self, request_id: str | None, websocket: ServerConnection
     ) -> None:
         """Handle ping command from client"""
         await self._send_to_client(
@@ -592,9 +600,9 @@ class MW75WebSocketServer:
 
     async def _handle_broadcast_command(
         self,
-        data: Dict[str, Any],
-        request_id: Optional[str],
-        websocket: WebSocketServerProtocol,
+        data: dict[str, Any],
+        request_id: str | None,
+        websocket: ServerConnection,
     ) -> None:
         """Handle broadcast message from client - forward to all other clients"""
         # Get client address for identification
@@ -615,7 +623,7 @@ class MW75WebSocketServer:
             exclude=websocket,
         )
 
-        # Send acknowledgement to sender
+        # Send acknowledgment to sender
         await self._send_to_client(
             websocket,
             msg_type="command_ack",
@@ -697,9 +705,9 @@ class MW75WebSocketServer:
 
             print(f"MW75 device found: {device_name}")
 
-            # Disconnect BLE before RFCOMM (macOS Taho compatibility)
+            # Disconnect BLE before RFCOMM (required on macOS 26 Tahoe and later)
             print("Activating EEG mode...")
-            self.logger.info("Disconnecting BLE (required for RFCOMM on macOS Taho)...")
+            self.logger.info("Disconnecting BLE before opening the RFCOMM data channel...")
             await self.device.ble_manager.disconnect_after_activation()
             await asyncio.sleep(0.5)
 
@@ -737,6 +745,7 @@ class MW75WebSocketServer:
 
             # Start data timeout monitoring
             self.last_packet_time = None
+            self._data_timeout_reported = False
             self.data_timeout_task = asyncio.create_task(self._data_timeout_monitor())
             self.logger.debug("Data timeout monitoring task started")
 
@@ -812,7 +821,7 @@ class MW75WebSocketServer:
     async def _mock_device_connection_task(self) -> None:
         """Background task for mock device connection (simplified flow)"""
         connection_successful = False
-        mock_rfcomm_manager: Optional[MockRFCOMMManager] = None
+        mock_rfcomm_manager: MockRFCOMMManager | None = None
 
         try:
             # Skip BLE entirely for mock device
@@ -821,6 +830,7 @@ class MW75WebSocketServer:
 
             # Create mock RFCOMM manager
             mock_rfcomm_manager = MockRFCOMMManager("MW75-MOCK", self._handle_device_data)
+            self.mock_rfcomm_manager = mock_rfcomm_manager
 
             if not mock_rfcomm_manager.connect():
                 print("Mock RFCOMM connection failed")
@@ -849,12 +859,13 @@ class MW75WebSocketServer:
 
             # Start data timeout monitoring
             self.last_packet_time = None
+            self._data_timeout_reported = False
             self.data_timeout_task = asyncio.create_task(self._data_timeout_monitor())
             self.logger.debug("Data timeout monitoring task started")
 
             # Run mock streaming loop (blocking call runs in thread)
             self.logger.info("Starting mock data streaming loop...")
-            await asyncio.get_event_loop().run_in_executor(
+            await asyncio.get_running_loop().run_in_executor(
                 None, mock_rfcomm_manager.run_until_stopped
             )
 
@@ -880,6 +891,7 @@ class MW75WebSocketServer:
 
             # Clean up mock manager
             if mock_rfcomm_manager:
+                self.mock_rfcomm_manager = None
                 try:
                     mock_rfcomm_manager.close()
                 except Exception as cleanup_error:
@@ -910,25 +922,43 @@ class MW75WebSocketServer:
         if not self.device or not self.device.rfcomm_manager:
             return
 
+        rfcomm_manager = self.device.rfcomm_manager
         if NSRunLoop is None:
-            rfcomm_manager = self.device.rfcomm_manager
             await asyncio.get_running_loop().run_in_executor(None, rfcomm_manager.run_until_stopped)
-            stream_error = getattr(rfcomm_manager, "stream_error", None)
-            if stream_error:
-                self.logger.error(f"Data streaming ended unexpectedly: {stream_error}")
-            return
+        else:
+            runloop = NSRunLoop.currentRunLoop()
+            while not rfcomm_manager.should_stop:
+                # Run NSRunLoop for 1ms to process RFCOMM events
+                runloop.runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.001))
+                # Stop on a channel closed by the device or a data stall
+                if not rfcomm_manager.check_stream():
+                    break
+                # Yield to asyncio event loop
+                await asyncio.sleep(0)
 
-        runloop = NSRunLoop.currentRunLoop()
+        if rfcomm_manager.stream_error and not self._data_timeout_reported:
+            await self._report_stream_error(
+                rfcomm_manager.stream_error, stalled=rfcomm_manager.stream_stalled
+            )
 
-        while not self.device.rfcomm_manager.should_stop:
-            # Run NSRunLoop for 1ms to process RFCOMM events
-            runloop.runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.001))
-
-            # Yield to asyncio event loop
-            await asyncio.sleep(0)
+    async def _report_stream_error(self, stream_error: str, stalled: bool) -> None:
+        """Tell clients that the device's data stream ended unexpectedly"""
+        self.logger.error(f"Data streaming ended unexpectedly: {stream_error}")
+        await self._broadcast_message(
+            msg_type="error",
+            data={
+                "message": f"Device data stream ended: {stream_error}",
+                "code": "DATA_STREAM_TIMEOUT" if stalled else "DEVICE_ERROR",
+                "timestamp": time.time(),
+            },
+        )
 
     async def _disconnect_device(self) -> None:
         """Disconnect from MW75 device"""
+        if self.mock_rfcomm_manager:
+            await self._disconnect_mock_device(self.mock_rfcomm_manager)
+            return
+
         if not self.device:
             self.device_state = DeviceState.IDLE
             return
@@ -970,6 +1000,24 @@ class MW75WebSocketServer:
                     "timestamp": time.time(),
                 },
             )
+
+    async def _disconnect_mock_device(self, mock_rfcomm_manager: MockRFCOMMManager) -> None:
+        """Stop the mock device; its connection task reports the disconnect"""
+        self.device_state = DeviceState.DISCONNECTING
+        await self._send_status(
+            state=DeviceState.DISCONNECTING.value,
+            message="Disconnecting from mock MW75 device...",
+        )
+        mock_rfcomm_manager.stop()
+        task = self.device_connection_task
+        if task and not task.done():
+            done, _ = await asyncio.wait({task}, timeout=5.0)
+            if not done:
+                self.logger.warning("Mock device did not stop in time")
+        self.device_state = DeviceState.IDLE
+        await self._send_status(
+            state=DeviceState.IDLE.value, message="Disconnected from mock MW75 device"
+        )
 
     async def _start_reconnect_loop(self) -> None:
         """Start auto-reconnect loop"""
@@ -1072,9 +1120,8 @@ class MW75WebSocketServer:
         Currently not forwarding other events to client.
         TODO: Consider forwarding device status events if needed in the future.
         """
-        pass
 
-    async def _heartbeat_loop(self, websocket: WebSocketServerProtocol) -> None:
+    async def _heartbeat_loop(self, websocket: ServerConnection) -> None:
         """Heartbeat loop to keep connection alive for a specific client"""
         try:
             while True:
@@ -1129,23 +1176,17 @@ class MW75WebSocketServer:
 
                     # Check for timeout
                     if time_since_last_packet > DATA_PACKET_TIMEOUT:
+                        rfcomm_manager = self.device.rfcomm_manager if self.device else None
+                        if rfcomm_manager is not None and rfcomm_manager.stream_error:
+                            # The data channel detected it first and the connection
+                            # task reports it
+                            return
+
                         self.logger.warning(
                             f"Data timeout detected: {time_since_last_packet:.1f}s since last packet "
                             f"(threshold: {DATA_PACKET_TIMEOUT}s)"
                         )
-
-                        # Also check RFCOMM state as secondary signal
-                        rfcomm_still_connected = (
-                            self.device
-                            and self.device.rfcomm_manager
-                            and self.device.rfcomm_manager.connected
-                        )
-
-                        self.logger.info(
-                            f"Device appears disconnected (RFCOMM state: {rfcomm_still_connected})"
-                        )
-
-                        # Notify clients of timeout
+                        self._data_timeout_reported = True
                         await self._broadcast_message(
                             msg_type="error",
                             data={
@@ -1155,79 +1196,30 @@ class MW75WebSocketServer:
                             },
                         )
 
-                        # Trigger disconnect and cleanup
-                        await self._handle_data_timeout()
+                        # End the streaming loop. The connection task owns the cleanup
+                        # (BLE disable commands) and auto-reconnect, so this task never
+                        # runs them and can be canceled at any point.
+                        self._stop_streaming()
                         return
 
         except asyncio.CancelledError:
-            self.logger.debug("Data timeout monitor cancelled")
+            self.logger.debug("Data timeout monitor canceled")
         except Exception as e:
             self.logger.error(f"Error in data timeout monitor: {e}")
 
-    async def _handle_data_timeout(self) -> None:
-        """
-        Handle data stream timeout (device likely powered off)
-
-        Performs cleanup and triggers auto-reconnect if enabled.
-        """
-        if self.device_state not in [DeviceState.CONNECTED, DeviceState.CONNECTING]:
-            return
-
-        try:
-            self.logger.info("Handling data timeout - initiating cleanup")
-            self.device_state = DeviceState.DISCONNECTING
-
-            await self._send_status(
-                state=DeviceState.DISCONNECTING.value,
-                message="Device connection lost (data timeout detected)",
-            )
-
-            # Stop RFCOMM streaming loop
-            if self.device and self.device.rfcomm_manager:
-                self.device.rfcomm_manager.stop()
-                await asyncio.sleep(0.1)
-
-            # Clean up device resources
-            if self.device:
-                try:
-                    await self.device.cleanup()
-                except Exception as cleanup_error:
-                    self.logger.error(f"Error during timeout cleanup: {cleanup_error}")
-                finally:
-                    self.device = None
-                    self.packet_processor = None
-                    self.device_address = None
-                    self.last_packet_time = None
-
-            self.device_state = DeviceState.DISCONNECTED
-            await self._send_status(
-                state=DeviceState.DISCONNECTED.value,
-                message="Device disconnected due to data timeout",
-            )
-
-            # Trigger auto-reconnect if enabled
-            if self.auto_reconnect_enabled:
-                self.logger.info("Auto-reconnect enabled - starting reconnect loop")
-                await self._start_reconnect_loop()
-
-        except Exception as e:
-            self.logger.error(f"Error handling data timeout: {e}")
-            self.device_state = DeviceState.ERROR
-            await self._broadcast_message(
-                msg_type="error",
-                data={
-                    "message": f"Error during timeout handling: {e}",
-                    "code": "TIMEOUT_HANDLER_ERROR",
-                    "timestamp": time.time(),
-                },
-            )
+    def _stop_streaming(self) -> None:
+        """Ask the streaming loop of the connected (or mock) device to end"""
+        if self.mock_rfcomm_manager:
+            self.mock_rfcomm_manager.stop()
+        elif self.device and self.device.rfcomm_manager:
+            self.device.rfcomm_manager.stop()
 
     async def _send_to_client(
         self,
-        websocket: WebSocketServerProtocol,
+        websocket: ServerConnection,
         msg_type: str,
-        data: Dict[str, Any],
-        request_id: Optional[str] = None,
+        data: dict[str, Any],
+        request_id: str | None = None,
     ) -> None:
         """Send message to a specific client"""
         try:
@@ -1238,7 +1230,7 @@ class MW75WebSocketServer:
             }
 
             await websocket.send(json.dumps(message))
-        except websockets.exceptions.ConnectionClosed as e:
+        except ConnectionClosed as e:
             self.logger.warning(f"Client connection closed during send: {e}")
             # Clean up the dead client
             try:
@@ -1251,9 +1243,9 @@ class MW75WebSocketServer:
     async def _broadcast_message(
         self,
         msg_type: str,
-        data: Dict[str, Any],
-        request_id: Optional[str] = None,
-        exclude: Optional[WebSocketServerProtocol] = None,
+        data: dict[str, Any],
+        request_id: str | None = None,
+        exclude: ServerConnection | None = None,
     ) -> None:
         """Broadcast message to all connected clients, optionally excluding one"""
         message = {
@@ -1272,7 +1264,7 @@ class MW75WebSocketServer:
                 continue
             try:
                 await client.send(message_json)
-            except websockets.exceptions.ConnectionClosed as e:
+            except ConnectionClosed as e:
                 self.logger.warning(f"Client connection closed during broadcast: {e}")
                 dead_clients.append(client)
             except Exception as e:
@@ -1286,10 +1278,10 @@ class MW75WebSocketServer:
             except Exception as e:
                 self.logger.error(f"Error cleaning up dead client: {e}")
 
-    def _get_battery_level(self) -> Optional[int]:
+    def _get_battery_level(self) -> int | None:
         """Get current battery level from device"""
         if self.use_mock:
-            return 84
+            return 84 if self.mock_rfcomm_manager else None
         if self.device and self.device.ble_manager:
             return self.device.ble_manager.battery_level
         return None
@@ -1321,14 +1313,4 @@ class MW75WebSocketServer:
 
     async def _send_eeg_data(self, packet: EEGPacket) -> None:
         """Send EEG data packet to all clients"""
-        eeg_data = {
-            "timestamp": packet.timestamp,
-            "event_id": packet.event_id,
-            "counter": packet.counter,
-            "ref": packet.ref,
-            "drl": packet.drl,
-            "channels": {f"ch{i + 1}": packet.channels[i] for i in range(len(packet.channels))},
-            "feature_status": packet.feature_status,
-        }
-
-        await self._broadcast_message(msg_type="eeg_data", data=eeg_data)
+        await self._broadcast_message(msg_type="eeg_data", data=packet.to_dict())

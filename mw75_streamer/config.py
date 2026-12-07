@@ -22,9 +22,15 @@ BATTERY_CMD: Final[bytearray] = bytearray([0x09, 0x9A, 0x03, 0x14, 0xFF])
 EEG_EVENT_ID: Final[int] = 239
 PACKET_SIZE: Final[int] = 63
 SYNC_BYTE: Final[int] = 0xAA
-EEG_SCALING_FACTOR: Final[float] = 0.023842
-SENTINEL_VALUE: Final[int] = 8388607
+EEG_SCALING_FACTOR: Final[float] = 0.023842  # raw ADC counts -> microvolts
+EEG_SAMPLE_RATE_HZ: Final[float] = 500.0
 NUM_EEG_CHANNELS: Final[int] = 12
+
+# A channel whose electrode has no skin contact (lead-off) reports the raw sentinel
+# 8388607 (0x7FFFFF). Channel values are scaled to microvolts like every other
+# sample, so the sentinel arrives as SENTINEL_UV (about 200001.17 uV).
+SENTINEL_VALUE: Final[int] = 8388607
+SENTINEL_UV: Final[float] = SENTINEL_VALUE * EEG_SCALING_FACTOR
 
 # RFCOMM Configuration
 RFCOMM_CHANNEL: Final[int] = 25
@@ -52,9 +58,14 @@ EXTRA_CSV_HEADER: Final[str] = "Timestamp,EventId,Counter,DataLength,RawPayloadH
 # Checksum Statistics Reporting
 CHECKSUM_ERROR_REPORT_INTERVAL: Final[int] = 100  # Report every N invalid packets
 
-# BLE Response Codes
+# BLE (GAIA) responses: [0x09, 0x9A, <command id high>, <command id low>, <payload>...]
+GAIA_VENDOR_ID: Final[int] = 0x099A
 BLE_SUCCESS_CODE: Final[int] = 0xF1
+# Status byte of a raw-mode acknowledgment when the headset could not start streaming
+BLE_FAILURE_CODE: Final[int] = 0xF0
 BLE_EEG_COMMAND: Final[int] = 0x60
 BLE_RAW_MODE_COMMAND: Final[int] = 0x41
 BLE_BATTERY_COMMAND: Final[int] = 0x14
-BLE_UNKNOWN_E0_COMMAND: Final[int] = 0xE0
+# Pushed by the headset as [0x09, 0x9A, 0x03, 0xF1, <level>] when the battery level changes
+BLE_BATTERY_NOTIFICATION: Final[int] = 0xF1
+BLE_UNKNOWN_E0_COMMAND: Final[int] = 0xE0  # unused; kept for compatibility

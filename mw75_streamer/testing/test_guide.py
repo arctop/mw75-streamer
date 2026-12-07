@@ -5,9 +5,13 @@ Provides testing guidance and utility functions for MW75 EEG streaming validatio
 """
 
 import webbrowser
-from pathlib import Path
+from importlib import resources
 
 from ..utils.logging import get_logger
+
+
+def _dashboard_available() -> bool:
+    return resources.files("mw75_streamer.web").joinpath("dashboard.html").is_file()
 
 
 class TestGuide:
@@ -24,17 +28,18 @@ class TestGuide:
 
         print("\nSTEP 1: Start Test Server")
         print("   Terminal 1:")
-        print("   $ python -m mw75_streamer.testing")
+        print("   $ mw75-test-server")
         print("   or")
-        print("   $ python -m mw75_streamer.testing --advanced")
+        print("   $ mw75-test-server --advanced")
 
         print("\nSTEP 2: Start EEG Streaming")
         print("   Terminal 2:")
-        print("   $ python -m mw75_streamer -ws ws://localhost:8080")
+        print("   $ mw75-streamer --ws ws://localhost:8080")
+        print("   (add --mock to use synthetic data without a headset)")
 
-        print("\nSTEP 3: Optional Browser Visualization")
-        print("   Open eeg_test_client.html in your browser")
-        print("   (Located in mw75_streamer/testing/)")
+        print("\nSTEP 3: Optional Browser Visualization (advanced server)")
+        print("   Open http://localhost:8080/ in your browser")
+        print("   (or press 'b' + Enter in the test server terminal)")
 
         print("\nEXPECTED RESULTS:")
         print("   • Test server receives JSON EEG packets")
@@ -45,42 +50,32 @@ class TestGuide:
 
         print("\n🔧 TROUBLESHOOTING:")
         print("   • Port 8080 in use? Try: --port 9000")
-        print("   • Missing websockets? Run: pip install websockets")
-        print("   • MW75 not paired? Check System Preferences > Bluetooth")
-        print("   • No data? Ensure MW75 is on and electrodes make contact")
+        print("   • MW75 not paired? Check your Bluetooth settings")
+        print("   • No data? Make sure the MW75 is powered on and worn")
 
         print("=" * 70 + "\n")
 
     def open_browser_client(self, port: int = 8080) -> bool:
         """
-        Open the browser test client
+        Open the dashboard served by a running advanced test server
 
         Args:
-            port: WebSocket server port for the browser client URL
+            port: Port of the advanced test server (``mw75-test-server --advanced``)
 
         Returns:
             True if browser was opened successfully, False otherwise
         """
+        url = f"http://localhost:{port}/"
         try:
-            # Find the HTML file
-            html_file = Path(__file__).parent / "eeg_test_client.html"
-
-            if not html_file.exists():
-                self.logger.error(f"Browser test client not found: {html_file}")
-                return False
-
-            # Open in browser
-            file_url = f"file://{html_file.absolute()}"
-            webbrowser.open(file_url)
-
-            self.logger.info(f"Browser test client opened: {file_url}")
-            self.logger.info(f"Make sure to connect to: ws://localhost:{port}/browser")
-
-            return True
-
-        except Exception as e:
-            self.logger.error(f"Error opening browser client: {e}")
+            opened = webbrowser.open(url)
+        except webbrowser.Error as e:
+            self.logger.error(f"Error opening the dashboard: {e}")
             return False
+        if opened:
+            self.logger.info(f"Dashboard opened: {url}")
+        else:
+            self.logger.info(f"Open the dashboard in a browser: {url}")
+        return opened
 
     def validate_setup(self) -> dict:
         """
@@ -104,13 +99,12 @@ class TestGuide:
         except ImportError:
             self.logger.error("websockets library not found. Install with: pip install websockets")
 
-        # Check HTML client file
-        html_file = Path(__file__).parent / "eeg_test_client.html"
-        if html_file.exists():
+        # Check the dashboard page
+        if _dashboard_available():
             results["html_client_available"] = True
-            self.logger.info("Browser test client is available")
+            self.logger.info("Browser dashboard is available")
         else:
-            self.logger.error("Browser test client not found")
+            self.logger.error("Browser dashboard not found")
 
         # Check port availability (basic check)
         try:
@@ -146,9 +140,9 @@ class TestGuide:
             "[ ] Channel data shows realistic µV values (-200 to +200 range)",
             "[ ] REF and DRL values are present and reasonable",
             "[ ] No dropped packets (or minimal < 1%)",
-            "[ ] Disconnected electrodes show sentinel values (8388607)",
+            "[ ] Disconnected electrodes read about 200001 µV (the scaled lead-off sentinel)",
             "[ ] Clean disconnection when streamer stops",
-            "[ ] Browser client can connect and display data",
+            "[ ] Browser dashboard connects and displays data",
             "[ ] Real-time statistics update correctly",
             "[ ] All 12 EEG channels are present and updating",
         ]

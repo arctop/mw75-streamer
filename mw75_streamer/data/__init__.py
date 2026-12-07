@@ -4,26 +4,23 @@ MW75 Data Processing
 Modules for processing MW75 EEG packets and streaming data to various outputs.
 """
 
-from .packet_processor import EEGPacket, PacketProcessor, ChecksumStats
-from .streamers import CSVWriter, WebSocketStreamer, StdoutStreamer
-
-# Import LSLStreamer conditionally
-try:
-    from .streamers import LSLStreamer  # noqa: F401
-
-    _LSL_AVAILABLE = True
-except ImportError:
-    _LSL_AVAILABLE = False
+from .packet_processor import ChecksumStats, EEGPacket, PacketProcessor, is_lead_off
+from .streamers import (
+    CSVWriter,
+    LSLStreamer,
+    StdoutStreamer,
+    WebSocketStreamer,
+    format_eeg_csv_row,
+)
 
 __all__ = [
-    "EEGPacket",
-    "PacketProcessor",
-    "ChecksumStats",
     "CSVWriter",
-    "WebSocketStreamer",
+    "ChecksumStats",
+    "EEGPacket",
+    "LSLStreamer",
+    "PacketProcessor",
     "StdoutStreamer",
+    "WebSocketStreamer",
+    "format_eeg_csv_row",
+    "is_lead_off",
 ]
-
-# Add LSLStreamer to __all__ only if available
-if _LSL_AVAILABLE:
-    __all__.append("LSLStreamer")

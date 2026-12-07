@@ -4,20 +4,39 @@ Packet Processor for MW75 EEG Data
 Handles parsing, validation, and processing of MW75 EEG data packets.
 """
 
-import time
 import struct
-from typing import Optional, Tuple, Callable, List
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from ..config import (
+    CHECKSUM_ERROR_REPORT_INTERVAL,
     EEG_EVENT_ID,
-    PACKET_SIZE,
-    SYNC_BYTE,
     EEG_SCALING_FACTOR,
     NUM_EEG_CHANNELS,
-    CHECKSUM_ERROR_REPORT_INTERVAL,
+    PACKET_SIZE,
+    SENTINEL_UV,
+    SYNC_BYTE,
 )
 from ..utils.logging import get_logger
+
+
+def is_lead_off(value_uv: float) -> bool:
+    """
+    Check whether a channel value is the lead-off sentinel
+
+    A disconnected electrode reports the raw sentinel 8388607, which reads as
+    about 200001.17 uV once scaled (``config.SENTINEL_UV``). The CSV output
+    rounds it to ``200001``; both forms are recognized.
+
+    Args:
+        value_uv: Channel value in microvolts, as found in ``EEGPacket.channels``
+
+    Returns:
+        True if the value is the sentinel rather than a measurement
+    """
+    return abs(value_uv - SENTINEL_UV) < 0.5
 
 
 @dataclass
@@ -25,13 +44,41 @@ class EEGPacket:
     """Represents a parsed EEG packet from MW75 device"""
 
     timestamp: float
+    """Host receive time in seconds since the Unix epoch"""
     event_id: int
     counter: int
+    """Packet counter, 0-255, wrapping; gaps indicate dropped packets"""
     ref: float
+    """REF electrode value in microvolts"""
     drl: float
-    channels: List[float]
+    """DRL electrode value in microvolts"""
+    channels: list[float]
+    """12 EEG channel values in microvolts (``channels[0]`` is Ch1)"""
     feature_status: int
     checksum_valid: bool
+
+    @property
+    def disconnected_channels(self) -> list[int]:
+        """0-based indices of channels whose electrode reports lead-off (see ``is_lead_off``)"""
+        return [index for index, value in enumerate(self.channels) if is_lead_off(value)]
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        JSON-ready representation used by the WebSocket outputs
+
+        Returns:
+            Dictionary with ``timestamp``, ``event_id``, ``counter``, ``ref``, ``drl``,
+            ``channels`` (``{"ch1": ..., "ch12": ...}``) and ``feature_status``
+        """
+        return {
+            "timestamp": self.timestamp,
+            "event_id": self.event_id,
+            "counter": self.counter,
+            "ref": self.ref,
+            "drl": self.drl,
+            "channels": {f"ch{index + 1}": value for index, value in enumerate(self.channels)},
+            "feature_status": self.feature_status,
+        }
 
 
 @dataclass
@@ -57,7 +104,7 @@ class PacketProcessor:
         self.verbose = verbose
         self.buffer = bytearray()  # Continuous buffer across RFCOMM chunks
 
-    def validate_checksum(self, packet: bytes) -> Tuple[bool, int, int]:
+    def validate_checksum(self, packet: bytes) -> tuple[bool, int, int]:
         """
         Validate MW75 packet checksum
 
@@ -81,7 +128,7 @@ class PacketProcessor:
 
         return is_valid, calculated_checksum, received_checksum
 
-    def parse_eeg_packet(self, packet: bytes) -> Optional[EEGPacket]:
+    def parse_eeg_packet(self, packet: bytes) -> EEGPacket | None:
         """
         Parse a 63-byte EEG packet into structured data
 
@@ -160,7 +207,7 @@ class PacketProcessor:
         self,
         data: bytes,
         eeg_callback: Callable[[EEGPacket], None],
-        other_event_callback: Optional[Callable[[bytes], None]] = None,
+        other_event_callback: Callable[[bytes], None] | None = None,
     ) -> None:
         """
         Process data buffer and extract packets using continuous buffering

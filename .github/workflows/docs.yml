@@ -1,4 +1,4 @@
-name: Build and Deploy Documentation
+name: Docs
 
 on:
   push:
@@ -10,85 +10,50 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
+    name: Build site and API docs
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.11"
-
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+          persist-credentials: false
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
-          ruby-version: '3.1'
-          bundler-cache: false
+          ruby-version: "3.4"
 
-      - name: Install Jekyll and dependencies
-        run: |
-          gem install jekyll bundler minima jekyll-feed jekyll-sitemap jekyll-seo-tag
+      - name: Install Jekyll
+        run: gem install --no-document jekyll minima jekyll-feed jekyll-sitemap jekyll-seo-tag
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
 
-      - name: Install Python dependencies
-        run: |
-          # create venv
-          uv venv
-
-          # Install core package dependencies (without macOS-specific ones)
-          uv pip install bleak websocket-client websockets pylsl
-
-          # Install documentation dependencies
-          uv pip install -e ".[docs]"
+      - name: Install documentation dependencies
+        run: uv sync --locked --group docs
 
       - name: Build Sphinx API documentation
+        run: uv run --group docs sphinx-build -b html --keep-going docs-src docs/api
+
+      - name: Build the Jekyll site and merge the API docs
         run: |
-          # Use the Makefile target which handles uv properly
-          make docs
+          jekyll build --source docs --destination _site
+          mkdir -p _site/api
+          cp -r docs/api/. _site/api/
+          ls -la _site _site/api | head -40
 
-      - name: Build Jekyll site and combine with API docs
-        run: |
-          # Build the Jekyll site (this processes all Jekyll variables like {{ site.baseurl }})
-          cd docs
-          jekyll build --destination ../_temp_jekyll_site
-          cd ..
-
-          # Create final _site directory
-          mkdir -p _site
-
-          # Copy the built Jekyll site (with processed variables)
-          cp -r _temp_jekyll_site/* _site/
-
-          # Copy the Sphinx API documentation to the api/ subdirectory
-          # The Jekyll site already has an api/ directory, so we need to merge
-          if [ -d "docs/api" ]; then
-            cp -r docs/api/* _site/api/
-          fi
-
-          # Clean up temporary directory
-          rm -rf _temp_jekyll_site
-
-          # Verify the final structure
-          echo "Final _site structure:"
-          ls -la _site/
-          echo "Checking if API docs exist:"
-          ls -la _site/api/ || echo "No api directory found"
-          echo "Checking if Jekyll assets were processed:"
-          ls -la _site/assets/ || echo "No assets directory found"
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site
 
   deploy:
-    if: github.ref == 'refs/heads/main'
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -98,10 +63,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     concurrency:
-      group: "pages"
+      group: pages
       cancel-in-progress: false
-
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Deploy
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -1,245 +1,188 @@
 # MW75 Neuro Streamer
 
 [![CI](https://github.com/arctop/mw75-streamer/actions/workflows/ci.yml/badge.svg)](https://github.com/arctop/mw75-streamer/actions/workflows/ci.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
+[![PyPI](https://img.shields.io/pypi/v/mw75-streamer.svg)](https://pypi.org/project/mw75-streamer/)
+[![Python 3.11+](https://img.shields.io/pypi/pyversions/mw75-streamer.svg)](https://pypi.org/project/mw75-streamer/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/arctop/mw75-streamer/blob/main/LICENSE)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-Stream 12-channel EEG data from MW75 Neuro headphones with WebSocket, CSV, and LSL output support.
+Stream 12-channel, 500 Hz EEG from Master & Dynamic MW75 Neuro headphones to CSV files, WebSocket clients, Lab Streaming Layer, a live browser dashboard, or your own Python code.
 
-📖 **[Full Documentation & API Reference](https://arctop.github.io/mw75-streamer/api/)**
-
-**About `uv`:** This project uses [uv](https://docs.astral.sh/uv/) for fast, reliable Python package management. Benefits include faster installs, better dependency resolution, and reproducible environments. All commands can be run with regular Python too (see [Alternative: Using Python Directly](#alternative-using-python-directly)), but we use `uv` throughout this documentation for consistency.
+📖 **[Documentation and API reference](https://arctop.github.io/mw75-streamer/api/)**
 
 ## Features
 
-- **Real-time streaming**: 500Hz, 12-channel EEG with µV precision
-- **Multiple outputs**: WebSocket JSON, CSV files, Lab Streaming Layer (LSL)
-- **Mock device mode**: Cross-platform development without physical hardware
-- **Built-in testing**: WebSocket servers with browser visualization
-- **Robust protocol**: Checksum validation and error detection  
+- **12 EEG channels at 500 Hz** in microvolts, with checksum validation, dropped-packet counting and lead-off detection
+- **Outputs**: CSV, WebSocket JSON, Lab Streaming Layer (LSL), stdout and Python callbacks, alone or combined
+- **Browser dashboard**: live traces, per-channel status, packet rate, battery and logs; self-contained and works offline
+- **Remote-control server**: a WebSocket API that lets other apps connect, stream and disconnect the headset
+- **Mock device**: synthetic data on any OS, for development and CI without hardware
+- **Platforms**: macOS and Windows 11 with the headset; Linux in mock mode
+
+## Quick start
+
+Try it without a headset ([uv](https://docs.astral.sh/uv/getting-started/installation/) runs it without installing anything):
+
+```bash
+uvx mw75-streamer --mock --browser
+```
+
+With MW75 Neuro headphones paired in your Bluetooth settings, put them on and run:
+
+```bash
+uvx mw75-streamer --browser
+```
 
 ## Installation
 
-**Option 1: Install from PyPI (recommended)**
-
 ```bash
-uv pip install mw75-streamer
+pip install mw75-streamer                 # library and command-line tools
+uv tool install mw75-streamer             # or: just the command-line tools
+pip install "mw75-streamer[lsl]"          # add Lab Streaming Layer output
 ```
 
-For additional features (WebSocket, LSL support):
-```bash
-uv pip install "mw75-streamer[all]"
-```
-
-**Option 2: Install from source**
-
-```bash
-# Clone this repository
-git clone https://github.com/arctop/mw75-streamer.git
-cd mw75_streamer
-```
-
-![Installation Demo](docs/assets/installation.gif)
-
-```bash
-# Install uv if needed (see installation guide: https://docs.astral.sh/uv/getting-started/installation)
-brew install uv
-
-# Create environment and install package
-uv venv && uv pip install -e ".[all]"
-```
+Requires Python 3.11 or newer. Streaming from the headset works on macOS and Windows 11; `--mock` works everywhere. The LSL extra installs `pylsl`, which bundles the LSL library, so no separate install is needed.
 
 ## Usage
 
 ```bash
-# Basic streaming
-uv run -m mw75_streamer --browser
-uv run -m mw75_streamer --csv eeg.csv
-uv run -m mw75_streamer --ws ws://localhost:8080
-uv run -m mw75_streamer --lsl MW75_EEG
-
-# Combined outputs
-uv run -m mw75_streamer --csv eeg.csv --ws ws://localhost:8080
-
-# Mock device mode (development without hardware)
-uv run -m mw75_streamer --mock --csv eeg.csv
-uv run -m mw75_streamer.server --mock
-
-# WebSocket Server (remote control mode)
-uv run -m mw75_streamer.server --port 8080
+mw75-streamer --browser                    # live dashboard at http://localhost:8090/
+mw75-streamer --csv eeg.csv                # write a CSV file
+mw75-streamer --ws ws://localhost:8080     # send JSON packets to a WebSocket server
+mw75-streamer --lsl MW75_EEG               # publish a Lab Streaming Layer stream
+mw75-streamer --csv eeg.csv --ws ws://localhost:8080 --browser   # combine outputs
+mw75-streamer                              # print CSV rows to stdout
 ```
-![Browser Visualization](docs/assets/browser.gif)
 
+Add `--mock` to any command to use synthetic data. Run `mw75-streamer --help` for every option; `python -m mw75_streamer` works the same way. The command exits with status 0 after Ctrl+C, 1 when streaming fails and 2 for invalid arguments.
 
-## Developer Examples
+### Browser dashboard
 
-For advanced integration into your own applications, see the [examples/](examples/) folder:
+`--browser` serves the dashboard at `http://localhost:8090/` (change it with `--panel-host` and `--panel-port`) and opens it in your default browser. The page connects back over a WebSocket on the same port, needs no internet access, and shows:
 
-- **[simple_callback.py](examples/simple_callback.py)** - Quick start example for basic callback usage
-- **[callback_integration.py](examples/callback_integration.py)** - Comprehensive example showing real-time EEG processing using custom callbacks  
-- **[threaded_processing.py](examples/threaded_processing.py)** - Threading patterns for heavy processing (recommended for ML/filtering)
-- **Custom Callbacks**: Process EEG packets, raw data, and events directly in your code  
-- **Performance Guidance**: Keep callbacks fast (< 1ms) or use threading for heavy work
-- **Integration Patterns**: Combine callbacks with existing outputs (CSV, WebSocket, LSL)
+- live EEG traces for all 12 channels plus REF and DRL
+- per-channel status, including electrodes without skin contact (lead-off)
+- packet rate, dropped packets and checksum errors
+- headset state, battery level and the streamer's log
+
+The remote-control server and the advanced test server (below) serve the same dashboard.
+
+![The browser dashboard: packet statistics, the 12 channels with REF and DRL, and the spectrum view with relative band power](https://raw.githubusercontent.com/arctop/mw75-streamer/main/docs/assets/dashboard.png)
+
+## Use it from Python
 
 ```python
-# Quick callback example
-from mw75_streamer import MW75Streamer, EEGPacket
+import asyncio
 
-def process_eeg(packet: EEGPacket):
-    # packet.channels = 12 EEG channels in µV
-    print(f"Ch1: {packet.channels[0]:.1f} µV")
+from mw75_streamer import EEGPacket, MW75Streamer
 
-streamer = MW75Streamer(eeg_callback=process_eeg)
-await streamer.start_streaming()
+
+def on_eeg(packet: EEGPacket) -> None:
+    # 12 channels in µV; this runs 500 times per second, so keep it fast
+    print(f"#{packet.counter:3d}  Ch1 {packet.channels[0]:8.1f} µV")
+
+
+async def main() -> None:
+    streamer = MW75Streamer(eeg_callback=on_eeg, use_mock=True)  # use_mock=False for the headset
+    await streamer.start_streaming()  # runs until Ctrl+C or the stream ends
+
+
+try:
+    asyncio.run(main())
+except KeyboardInterrupt:
+    pass
 ```
 
-See [examples/README.md](examples/README.md) for complete documentation.
+Callbacks run on the thread that receives device data. Hand heavy work (filtering, inference, I/O) to another thread; the [examples](https://github.com/arctop/mw75-streamer/tree/main/examples) show how.
 
-## Mock Device Mode
+## Remote-control WebSocket server
 
-Develop and test without physical MW75 hardware using the built-in mock device:
+For applications that need to start and stop streaming themselves:
 
 ```bash
-# Stream synthetic data to CSV
-uv run -m mw75_streamer --mock --csv eeg.csv
-
-# WebSocket server with mock device
-uv run -m mw75_streamer.server --mock
-
-# Test with visualization
-uv run -m mw75_streamer.testing --advanced  # Terminal 1
-uv run -m mw75_streamer --mock --ws ws://localhost:8080  # Terminal 2
+mw75-server               # ws://localhost:8080 (dashboard at http://localhost:8080/)
+mw75-server --mock        # same, with the mock device
 ```
 
-**Features:**
-- Generates valid 63-byte EEG packets with correct checksums
-- Streams at ~500Hz with realistic random data (-200 to +200 µV)
-- Works cross-platform (Linux, Windows, macOS)
-- Perfect for development, testing, and CI/CD pipelines
-- No hardware or Bluetooth required
+- Several clients can connect at once; the client that sends `connect` controls the headset
+- Every client receives EEG packets, status changes and 30-second heartbeats with the battery level
+- Optional auto-reconnect with exponential backoff, and an error when the data stream stalls
+- JSON commands: `connect`, `disconnect`, `status`, `ping` and `broadcast`
+- Browser pages from other websites are refused, so they cannot read your EEG or control the headset; allow a web app hosted elsewhere with `--allow-origin https://app.example.com`
 
-## Testing
+See the [server protocol](https://arctop.github.io/mw75-streamer/api/server.html) and [`examples/websocket_server_client.py`](https://github.com/arctop/mw75-streamer/blob/main/examples/websocket_server_client.py).
+
+## Testing a WebSocket consumer
+
+`mw75-test-server` is a WebSocket sink that checks what the streamer sends:
 
 ```bash
-# 1. Start test server
-uv run -m mw75_streamer.testing --advanced
-# Optional: Press 'b' + Enter in server terminal to open browser visualization
-
-# 2. Start EEG streaming (with real or mock device)
-uv run -m mw75_streamer --ws ws://localhost:8080
-uv run -m mw75_streamer --mock --ws ws://localhost:8080  # Mock version
+mw75-test-server --advanced                       # terminal 1: stats, dashboard at http://localhost:8080/
+mw75-streamer --mock --ws ws://localhost:8080     # terminal 2
 ```
 
-## WebSocket Server (Remote Control Mode)
+## Data formats
 
-For applications that need remote control of MW75 device connections, the package includes a WebSocket server mode:
+**CSV** (one row per packet):
 
-```bash
-# Start server
-uv run -m mw75_streamer.server --port 8080
-
-# Example client
-python examples/websocket_server_client.py
+```text
+Timestamp,EventId,Counter,Ref,DRL,Ch1RawEEG,Ch2RawEEG,...,Ch12RawEEG,FeatureStatus
 ```
 
-**Features:**
-- Remote device connection control via JSON commands
-- Real-time EEG data streaming  
-- Auto-reconnect with exponential backoff
-- Configurable log levels (DEBUG, INFO, WARNING, ERROR)
-- Single client connection with 30-second keepalive
+`Timestamp` is the host receive time in Unix seconds. All channel values are in microvolts; the `RawEEG` column names are kept for compatibility. `--extra FILE` saves non-EEG device events to a separate CSV file.
 
-For complete protocol documentation and examples, see the [WebSocket Server documentation](https://arctop.github.io/mw75-streamer/api/server.html).
+**WebSocket JSON** (`--ws`, one message per packet):
 
-## How It Works
-
-1. **BLE Activation**: Discovers MW75 via Bluetooth LE and sends activation commands (ENABLE_EEG → 100ms → ENABLE_RAW_MODE → 500ms → BATTERY_CMD)
-2. **RFCOMM Streaming**: Connects to channel 25 and receives 63-byte packets
-3. **Data Processing**: Converts raw ADC to µV, validates checksums, outputs to CSV/WebSocket/LSL
-
-## Data Formats
-
-**CSV**: `Timestamp,EventId,Counter,Ref,DRL,Ch1RawEEG,...,Ch12RawEEG,FeatureStatus`
-
-**WebSocket JSON**: Real-time streaming with timestamp, counter, ref/drl, and 12 channel values in µV
-
-## Requirements
-
-- **Hardware**: MW75 Neuro headphones (paired via Bluetooth) - *not required for mock mode*
-- **OS**: macOS or Windows 11 for a real device; Linux supports mock mode
-- **Python**: 3.10+
-
-## Windows Setup
-
-Pair the MW75 Neuro in **Settings > Bluetooth & devices**, then run the normal streamer:
-
-```powershell
-uv run -m mw75_streamer --csv eeg.csv
+```json
+{"timestamp": 1765000000.123, "event_id": 239, "counter": 42, "ref": 1.5, "drl": -2.5,
+ "channels": {"ch1": 12.3, "ch2": -4.5, "...": "...", "ch12": 7.8}, "feature_status": 0, "type": "eeg_data"}
 ```
 
-The WebSocket server (`python -m mw75_streamer.server`) also supports real devices on Windows.
+**LSL**: a stream of type `EEG` with 14 float32 channels (REF, DRL, Ch1 to Ch12, in µV) at a nominal 500 Hz. Sample timestamps use the LSL clock, so they line up with other LSL streams.
 
-**Wear the headset before starting.** On the firmware tested, activation is gated on
-head detection. Off-head, the raw-enable command receives no acknowledgement within the
-timeout; on-head, the identical sequence acknowledges and streams.
+**Lead-off**: a channel whose electrode has no skin contact reads about 200001.17 µV (`200001` in CSV). `mw75_streamer.data.is_lead_off(value)` and `EEGPacket.disconnected_channels` detect it.
 
-## macOS Setup for LSL
+## How it works
 
-```bash
-# Install LSL library (for LSL support)
-brew install labstreaminglayer/tap/lsl
-export DYLD_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_LIBRARY_PATH"
+1. **Activation over Bluetooth LE.** The streamer finds the headset (any device whose name contains "MW75"), sends enable-EEG, enable-raw-mode and battery commands (100 ms, 500 ms and 500 ms apart), then disconnects BLE, which macOS 26 (Tahoe) requires before the data channel can open.
+2. **Data over Bluetooth Classic.** It opens RFCOMM channel 25 on the paired headset and receives 63-byte packets: a sync byte, a counter, REF and DRL, 12 channel samples and a checksum.
+3. **Processing.** Packets are framed, checked, converted to microvolts and sent to every output you enabled.
+4. **Shutdown.** On exit it reconnects over BLE and sends the matching disable commands.
 
-# Pair MW75 headphones in System Preferences > Bluetooth
-```
+The headset does not always acknowledge the activation commands, so the streamer treats arriving data as the confirmation. If no data arrives within 8 seconds of connecting, or the data stops for 8 seconds, it stops with an error that suggests what to check. The [protocol guide](https://arctop.github.io/mw75-streamer/api/protocol.html) has the details.
 
+## Platform notes
 
-## Performance Optimization
+**macOS.** Pair the headphones in System Settings > Bluetooth, and allow Bluetooth access for your terminal app when macOS asks. BLE uses CoreBluetooth (through [bleak](https://github.com/hbldh/bleak)) and the data channel uses IOBluetooth (through PyObjC). The streaming thread runs at the user-interactive quality-of-service class, so `sudo` is not needed. Running with `sudo` only lowers the process niceness to -10.
 
-For improved real-time performance and reduced packet drops, run with elevated priority:
+**Windows 11.** Pair the headphones in Settings > Bluetooth & devices. Wear the headset before you start: on the firmware tested, the headset only starts streaming when it is on your head. The streamer raises its own process and thread priority.
 
-```bash
-# Run with high priority (requires sudo for optimal performance)
-sudo uv run -m mw75_streamer --csv eeg.csv
-
-# The streamer automatically sets:
-# - Process priority (niceness -10)
-# - Thread real-time scheduling policy
-# - Optimized RFCOMM event loop timing (1ms intervals)
-```
-
-**Note**: Running without `sudo` will still work but may have higher packet drop rates under system load.
+**Linux.** Mock mode only for now. RFCOMM support is a welcome contribution; see [CONTRIBUTING.md](https://github.com/arctop/mw75-streamer/blob/main/CONTRIBUTING.md).
 
 ## Troubleshooting
 
-- **MW75 not found**: Ensure headphones are powered on and paired
-- **Connection failed**: Re-pair device in Bluetooth settings
-- **Dropped packets**: Reduce Bluetooth interference, move away from WiFi routers and other 2.4GHz devices
+- **"MW75 not found"**: make sure the headset is on and nearby, and that no other app (such as a phone app) is connected to it over BLE.
+- **"No data received ... after connecting"**: put the headset on and make sure it is powered on, then try again.
+- **A channel reads about 200001 µV**: that electrode has no skin contact; adjust the fit.
+- **Dropped packets**: move closer to the computer and away from Wi-Fi routers and other 2.4 GHz devices.
+- **Port already in use**: pick another port with `--panel-port` (dashboard) or `--port` (servers).
 
-For detailed troubleshooting, see the [Troubleshooting Guide](https://arctop.github.io/mw75-streamer/api/troubleshooting.html)
-
-## Alternative: Using Python Directly
-
-All `uv` commands can be replaced with regular Python. Simply activate your virtual environment first:
-
-```bash
-# Example: Replace 'uv run -m mw75_streamer' with 'python -m mw75_streamer'
-source .venv/bin/activate
-python -m mw75_streamer --csv eeg.csv --ws ws://localhost:8080
-python -m mw75_streamer.testing --advanced
-
-# Or replace 'uv pip install' with 'pip install'  
-pip install mw75-streamer
-```
+More in the [troubleshooting guide](https://arctop.github.io/mw75-streamer/api/troubleshooting.html).
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and contribution guidelines.
+```bash
+git clone https://github.com/arctop/mw75-streamer.git
+cd mw75-streamer
+uv sync          # creates .venv with the package and the dev tools
+make check       # lint, type checks and tests
+```
+
+See [CONTRIBUTING.md](https://github.com/arctop/mw75-streamer/blob/main/CONTRIBUTING.md) for the full workflow and [CHANGELOG.md](https://github.com/arctop/mw75-streamer/blob/main/CHANGELOG.md) for release notes.
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT License. See [LICENSE](https://github.com/arctop/mw75-streamer/blob/main/LICENSE).
 
 ## About
 
@@ -256,15 +199,12 @@ This project builds upon excellent open source libraries:
 - **[bleak](https://github.com/hbldh/bleak)** - Cross-platform Bluetooth Low Energy library for Python
 - **[PyObjC](https://github.com/ronaldoussoren/pyobjc)** - Python bridge to Objective-C for macOS integration
 - **[websocket-client](https://github.com/websocket-client/websocket-client)** - WebSocket client library for real-time streaming
-- **[websockets](https://github.com/aaugustin/websockets)** - WebSocket server implementation for testing tools
-- **[pylsl](https://github.com/labstreaminglayer/liblsl-Python)** - Python bindings for Lab Streaming Layer
-- **[black](https://github.com/psf/black)** - Python code formatter for consistent style
+- **[websockets](https://github.com/python-websockets/websockets)** - WebSocket server library for the dashboard, control server and test tools
+- **[pylsl](https://github.com/labstreaminglayer/pylsl)** - Python bindings for Lab Streaming Layer
+- **[Ruff](https://github.com/astral-sh/ruff)** - Python linter and formatter
 - **[mypy](https://github.com/python/mypy)** - Static type checker for Python
-- **[flake8](https://github.com/PyCQA/flake8)** - Python linting tool for code quality
+- **[uv](https://github.com/astral-sh/uv)** - Python package and project manager
 
 ### Hardware & Community
 - **Master & Dynamic** for creating the MW75 Neuro headphones and making EEG accessible
 - The **Python community** for excellent Bluetooth libraries and frameworks
----
-
-For detailed technical information about the MW75 protocol, see the inline documentation in the source code.

@@ -1,6 +1,18 @@
 # MW75 Streamer Examples
 
-This folder contains examples demonstrating how to integrate the MW75 streamer into your own applications using the enhanced callback interface.
+This folder contains examples demonstrating how to integrate the MW75 streamer into your own applications using the callback interface.
+
+## Running the examples
+
+Every example runs without a headset when you pass `--mock` (synthetic data at 500 Hz). From a clone of the repository:
+
+```bash
+uv run examples/simple_callback.py --mock
+uv run --with numpy examples/callback_integration.py --mock
+uv run --with numpy examples/threaded_processing.py --mock
+```
+
+Drop `--mock` to stream from paired MW75 Neuro headphones (macOS or Windows 11; wear the headset).
 
 ## Examples
 
@@ -33,14 +45,9 @@ await streamer.start_streaming()
 - Event capture and logging
 - Session summary statistics
 
-**Usage:**
+**Usage** (requires numpy):
 ```bash
-# With uv:
-uv run callback_integration.py
-
-# Or directly with python
-python callback_integration.py
-
+uv run --with numpy examples/callback_integration.py --mock
 ```
 
 ### 3. `threaded_processing.py` - Heavy Processing with Threading
@@ -57,9 +64,9 @@ python callback_integration.py
 - Real-time processing requirements (avoid dropped packets)
 - Database writes, API calls, or other I/O operations
 
-**Usage:**
+**Usage** (requires numpy):
 ```bash
-python threaded_processing.py
+uv run --with numpy examples/threaded_processing.py --mock
 # Choose: 1) Threading, 2) Async, or 3) Both
 ```
 
@@ -77,22 +84,24 @@ python threaded_processing.py
 - Building applications that need remote MW75 control
 - Web-based or mobile applications connecting to MW75
 - Distributed systems requiring EEG data streaming
-- Multiple services accessing the same MW75 device (one at a time)
+- Several clients watching the same stream; one of them controls the connection
 
 **Usage:**
 ```bash
-# 1. Start the server in one terminal:
-uv run -m mw75_streamer.server --port 8080
+# 1. Start the server in one terminal (drop --mock to use the headset):
+mw75-server --port 8080 --mock
 
 # 2. Run the client in another terminal:
-python examples/websocket_server_client.py
+uv run examples/websocket_server_client.py
 ```
+
+The server also serves a browser dashboard with Connect and Disconnect buttons at http://localhost:8080/.
 
 ## Performance Guidelines
 
 ### When to Use Threading
 
-The MW75 streams at **500 Hz** (every 2ms). Your callback runs in the main RFCOMM thread, so timing is critical:
+The MW75 streams at **500 Hz** (every 2ms). Your callback runs on the thread that receives device data, so timing is critical:
 
 **✅ Direct callbacks OK for:**
 - Simple logging, printing
@@ -111,7 +120,7 @@ The MW75 streams at **500 Hz** (every 2ms). Your callback runs in the main RFCOM
 ```python
 # ❌ This will block RFCOMM and drop packets:
 def slow_callback(packet: EEGPacket):
-    filtered = scipy.signal.butter_filter(packet.channels)  # ~5ms
+    filtered = scipy.signal.sosfiltfilt(sos, window)  # ~5ms
     prediction = ml_model.predict(filtered)  # ~10ms
     database.save(packet, prediction)  # ~20ms
     
@@ -160,7 +169,7 @@ from mw75_streamer import MW75Streamer, EEGPacket
 def my_eeg_handler(packet: EEGPacket):
     # packet.channels = list of 12 EEG channels in µV
     # packet.ref, packet.drl = reference electrodes  
-    # packet.timestamp = precise timestamp
+    # packet.timestamp = host receive time (Unix seconds)
     print(f"EEG: {packet.channels[0]:.1f} µV at {packet.timestamp}")
 
 streamer = MW75Streamer(eeg_callback=my_eeg_handler)
@@ -192,37 +201,38 @@ streamer = MW75Streamer(
 ```python
 @dataclass
 class EEGPacket:
-    timestamp: float       # Unix timestamp with high precision
-    event_id: int          # Always 239 for EEG packets  
+    timestamp: float       # Host receive time, Unix seconds
+    event_id: int          # Always 239 for EEG packets
     counter: int           # Sequence counter (0-255, wraps around)
     ref: float             # Reference electrode (µV)
-    drl: float             # Driven Right Leg electrode (µV) 
-    channels: List[float]  # 12 EEG channels (µV) - Ch1 through Ch12
+    drl: float             # Driven Right Leg electrode (µV)
+    channels: list[float]  # 12 EEG channels (µV) - Ch1 through Ch12
     feature_status: int    # Device feature status flags
     checksum_valid: bool   # Always True (invalid packets filtered out)
+
+    disconnected_channels: list[int]  # property: 0-based indices of lead-off channels
+    def to_dict(self) -> dict: ...    # the JSON shape used by the WebSocket outputs
 ```
 
 ### Channel Layout
 MW75 uses a 12-channel EEG layout:
 - `channels[0]` = Ch1 through `channels[11]` = Ch12
-- All values in microvolts (µV)  
+- All values in microvolts (µV)
 - 500 Hz sampling rate (packets arrive every ~2ms)
-- Pre-filtered and scaled from raw ADC values
+- Scaled from raw ADC counts (× 0.023842); the streamer applies no filtering
+- A channel whose electrode has no skin contact reads about 200001.17 µV (the scaled lead-off sentinel); `mw75_streamer.data.is_lead_off(value)` detects it
 
 ## Requirements
 
-All examples require:
-- **Hardware**: MW75 Neuro headphones (paired via Bluetooth)
-- **OS**: macOS or Windows 11 (Linux support planned)  
-- **Python**: 3.10+
-- **Installation**: `pip install "mw75-streamer[all]"`
+- **Python**: 3.11+
+- **Installation**: `pip install mw75-streamer` (plus `numpy` for `callback_integration.py` and `threaded_processing.py`)
+- **Hardware**: MW75 Neuro headphones paired via Bluetooth, on macOS or Windows 11; with `--mock`, no hardware and any OS
 
 ## Performance Notes
 
-- Callbacks are called from the main streaming thread
+- Callbacks are called from the thread that receives device data
 - Keep callback processing fast to avoid dropped packets
 - For heavy processing, consider using queues to offload work
-- Running with `sudo` provides better real-time performance
 
 ## Contributing Examples
 

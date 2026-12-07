@@ -6,8 +6,10 @@ Command-line interface for starting the MW75 WebSocket server.
 
 import argparse
 import asyncio
+import logging
 import sys
 
+from .. import __version__
 from ..utils.logging import get_logger, setup_logging
 from .ws_server import MW75Device, MW75WebSocketServer
 
@@ -15,13 +17,19 @@ from .ws_server import MW75Device, MW75WebSocketServer
 async def main() -> None:
     """Main entry point for MW75 WebSocket server"""
     parser = argparse.ArgumentParser(
+        prog="mw75-server",
         description="MW75 WebSocket Server - Remote Control Mode",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python -m mw75_streamer.server                    # Start on default port 8080
-  python -m mw75_streamer.server --port 9000        # Start on custom port
-  python -m mw75_streamer.server --host 0.0.0.0     # Listen on all interfaces
+  mw75-server                       # Start on default port 8080
+  mw75-server --port 9000           # Start on a custom port
+  mw75-server --host 0.0.0.0        # Listen on all interfaces
+  mw75-server --mock                # Simulated headset, no hardware needed
+
+Dashboard:
+  Open http://localhost:8080/ (or your --host/--port) for a live view with
+  Connect and Disconnect buttons.
 
 WebSocket Protocol:
   Multiple clients can connect simultaneously. One client controls device connection.
@@ -42,6 +50,18 @@ WebSocket Protocol:
 
     parser.add_argument("--host", default="localhost", help="Host to bind to (default: localhost)")
 
+    parser.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[],
+        metavar="ORIGIN",
+        help=(
+            "also accept browser connections from this origin, for example "
+            "https://app.example.com (repeatable; '*' accepts any origin). Pages served "
+            "by this computer and clients that are not browsers are always accepted"
+        ),
+    )
+
     parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose logging")
 
     parser.add_argument(
@@ -50,10 +70,14 @@ WebSocket Protocol:
         help="Use mock MW75 device for development (no hardware required, cross-platform)",
     )
 
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+
     args = parser.parse_args()
 
-    # Setup logging
-    setup_logging(args.verbose, "mw75_server")
+    # The server prints its progress; package logs show warnings (everything with -v)
+    package_logger = setup_logging(args.verbose, "mw75_streamer")
+    if not args.verbose:
+        package_logger.setLevel(logging.WARNING)
     logger = get_logger(__name__)
 
     # Check platform support (skip check if using mock)
@@ -65,13 +89,18 @@ WebSocket Protocol:
 
     try:
         # Create and start server
-        server = MW75WebSocketServer(host=args.host, port=args.port, use_mock=args.mock)
+        server = MW75WebSocketServer(
+            host=args.host,
+            port=args.port,
+            use_mock=args.mock,
+            allowed_origins=args.allow_origin,
+        )
         await server.start()
 
     except KeyboardInterrupt:
         logger.info("\nServer stopped by user (Ctrl+C)")
     except asyncio.CancelledError:
-        logger.info("\nServer cancelled")
+        logger.info("\nServer canceled")
     except Exception as e:
         logger.error(f"Server error: {e}")
         sys.exit(1)

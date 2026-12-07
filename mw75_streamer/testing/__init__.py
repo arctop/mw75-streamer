@@ -4,14 +4,14 @@ MW75 Testing Tools
 WebSocket testing utilities for validating MW75 EEG streaming functionality.
 """
 
-from .websocket_server import WebSocketTestServer, SimpleWebSocketServer
-from .test_guide import TestGuide, show_quick_start, open_browser_test, validate_test_setup
+from .test_guide import TestGuide, open_browser_test, show_quick_start, validate_test_setup
+from .websocket_server import SimpleWebSocketServer, WebSocketTestServer
 
 __all__ = [
-    "WebSocketTestServer",
     "SimpleWebSocketServer",
     "TestGuide",
-    "show_quick_start",
+    "WebSocketTestServer",
     "open_browser_test",
+    "show_quick_start",
     "validate_test_setup",
 ]

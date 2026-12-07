@@ -64,10 +64,13 @@ test_output/
 
 # Coverage
 .coverage
+coverage.xml
 htmlcov/
 
-# mypy
+# Tool caches
 .mypy_cache/
+.ruff_cache/
+.pytest_cache/
 .dmypy.json
 dmypy.json
 
