@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-07
 
 ### Changed
 
@@ -68,5 +68,6 @@ All notable changes to this project are documented here. The format follows
 Last release before this changelog. See the
 [GitHub releases](https://github.com/arctop/mw75-streamer/releases) for earlier versions.
 
+[1.2.0]: https://github.com/arctop/mw75-streamer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/arctop/mw75-streamer/compare/v1.0.8...v1.1.0
 [1.0.8]: https://github.com/arctop/mw75-streamer/releases/tag/v1.0.8

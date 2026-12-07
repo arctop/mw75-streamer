@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mw75-streamer"
-version = "1.1.0"
+version = "1.2.0"
 description = "Stream 12-channel EEG from MW75 Neuro headphones to CSV, WebSocket, LSL, a browser dashboard, or your own code"
 readme = "README.md"
 license = "MIT"
