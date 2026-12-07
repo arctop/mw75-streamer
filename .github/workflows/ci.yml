@@ -2,207 +2,177 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
-    tags: [ 'v*' ]
+    branches: [main]
+    tags: ["v*"]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FORCE_COLOR: "1"
 
 jobs:
-  code-quality:
+  lint:
+    name: Lint and type check
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: false
+
+      - name: Install dependencies
+        run: uv sync --locked --all-extras
+
+      - name: Ruff format
+        run: uv run ruff format --check .
+
+      - name: Ruff lint
+        run: uv run ruff check --output-format=github .
+
+      - name: Mypy (Linux)
+        run: uv run mypy
+
+      - name: Mypy (macOS)
+        run: uv run mypy --platform darwin
+
+      - name: Mypy (Windows)
+        run: uv run mypy --platform win32
+
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ['3.10', '3.11', '3.12']
-
+        os: [ubuntu-latest]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          - { os: macos-latest, python: "3.11" }
+          - { os: macos-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.11" }
+          - { os: windows-latest, python: "3.14" }
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: false
 
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v4
-      with:
-        python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: uv sync --locked --all-extras
 
-    - name: Install uv
-      uses: astral-sh/setup-uv@v3
-      with:
-        version: "latest"
+      - name: Unit tests
+        run: uv run pytest --cov --cov-report=term
 
-    - name: Create virtual environment and install dependencies
-      run: |
-        uv venv
-        uv pip install -e ".[dev]"
+      - name: Command-line entry points
+        run: |
+          uv run mw75-streamer --version
+          uv run mw75-streamer --help
+          uv run mw75-server --help
+          uv run mw75-test-server --help
+          uv run python -m mw75_streamer --help
+          uv run python -m mw75_streamer.server --help
 
-    - name: Run Black (code formatting check)
-      run: |
-        uv run black --check mw75_streamer/
-
-    - name: Run Flake8 (linting)
-      run: |
-        uv run flake8 mw75_streamer/ --exclude=__pycache__
-
-    - name: Run MyPy (type checking)
-      run: |
-        uv run mypy mw75_streamer/ --ignore-missing-imports --disable-error-code=unreachable
-
-    - name: Run MyPy (Windows platform)
-      run: |
-        uv run mypy mw75_streamer/ --platform win32 --ignore-missing-imports --disable-error-code=unreachable
-
-    - name: Run unit tests
-      run: |
-        uv run pytest tests/ -v
-
-    - name: Test package imports on Linux (device modules should be None)
-      run: |
-        uv run python -c "
-        import sys
-        print(f'Testing imports on platform: {sys.platform}')
-        
-        import mw75_streamer
-        print('✓ Basic import test passed')
-        
-        # Test that device classes are None on Linux
-        print(f'MW75Device: {mw75_streamer.MW75Device}')
-        print(f'BLEManager: {mw75_streamer.BLEManager}')  
-        print(f'RFCOMMManager: {mw75_streamer.RFCOMMManager}')
-        
-        if sys.platform != 'darwin':
-            assert mw75_streamer.MW75Device is None, 'MW75Device should be None on non-macOS'
-            assert mw75_streamer.BLEManager is None, 'BLEManager should be None on non-macOS'
-            assert mw75_streamer.RFCOMMManager is None, 'RFCOMMManager should be None on non-macOS'
-            print('✓ Device classes properly None on Linux')
-        
-        # Test cross-platform modules
-        import mw75_streamer.main
-        import mw75_streamer.data  
-        import mw75_streamer.testing
-        import mw75_streamer.utils
-        import mw75_streamer.panel
-        import mw75_streamer.server
-        print('✓ Cross-platform module imports passed')
-        "
-
-  macos-compatibility:
-    runs-on: macos-latest
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Set up Python 3.11
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.11'
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@v3
-      with:
-        version: "latest"
-
-    - name: Install dependencies and test macOS-specific functionality
-      run: |
-        uv venv
-        uv pip install -e ".[dev]"
-        uv run python -c "
-        import sys
-        print(f'Testing imports on platform: {sys.platform}')
-        
-        import mw75_streamer
-        print('✓ Basic import test passed')
-        
-        # Test that device classes are available on macOS
-        print(f'MW75Device: {mw75_streamer.MW75Device}')
-        print(f'BLEManager: {mw75_streamer.BLEManager}')  
-        print(f'RFCOMMManager: {mw75_streamer.RFCOMMManager}')
-        
-        if sys.platform == 'darwin':
-            assert mw75_streamer.MW75Device is not None, 'MW75Device should be available on macOS'
-            assert mw75_streamer.BLEManager is not None, 'BLEManager should be available on macOS'
-            assert mw75_streamer.RFCOMMManager is not None, 'RFCOMMManager should be available on macOS'
-            print('✓ Device classes properly available on macOS')
-            
-            # Test direct imports work
-            import mw75_streamer.device.ble_manager
-            import mw75_streamer.device.rfcomm_manager
-            import mw75_streamer.device.mw75_device
-            print('✓ Direct macOS device imports successful')
-        "
-
-    - name: Test CLI entry points
-      run: |
-        uv run mw75-streamer --help
-        uv run mw75-test-server --help
-        uv run python -m mw75_streamer.server --help
-
-  windows-compatibility:
-    runs-on: windows-latest
-    strategy:
-      matrix:
-        python-version: ['3.10', '3.12']
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v4
-      with:
-        python-version: ${{ matrix.python-version }}
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@v3
-      with:
-        version: "latest"
-
-    - name: Create virtual environment and install dependencies
-      run: |
-        uv venv
-        uv pip install -e ".[dev]"
-
-    - name: Run MyPy (type checking)
-      run: |
-        uv run mypy mw75_streamer/ --ignore-missing-imports --disable-error-code=unreachable
-
-    - name: Run unit tests
-      run: |
-        uv run pytest tests/ -v
-
-    - name: Test package imports on Windows (device modules should be available)
-      run: |
-        uv run python -c "import mw75_streamer as m; assert m.MW75Device is not None; assert m.RFCOMMManager is not None; print('Windows device classes available')"
-
-    - name: Test CLI entry points
-      run: |
-        uv run mw75-streamer --help
-        uv run python -m mw75_streamer.server --help
-
-  build-and-publish:
-    needs: [code-quality, macos-compatibility, windows-compatibility]
+  build:
+    name: Build distributions
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: false
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Check metadata
+        run: uvx twine check --strict dist/*
+
+      - name: Verify wheel contents
+        shell: python
+        run: |
+          import glob, zipfile
+          wheel = glob.glob("dist/*.whl")[0]
+          names = set(zipfile.ZipFile(wheel).namelist())
+          required = [
+              "mw75_streamer/py.typed",
+              "mw75_streamer/server/ws_server.py",
+              "mw75_streamer/server/__main__.py",
+              "mw75_streamer/panel/panel_server.py",
+              "mw75_streamer/web/dashboard.html",
+              "mw75_streamer/testing/websocket_server.py",
+          ]
+          missing = [name for name in required if name not in names]
+          assert not missing, f"missing from {wheel}: {missing}"
+          print(f"{wheel}: {len(names)} files, all required files present")
+
+      - name: Smoke-test the wheel in a clean environment
+        run: |
+          uv venv --python 3.13 /tmp/wheel-env
+          uv pip install --python /tmp/wheel-env/bin/python dist/*.whl
+          /tmp/wheel-env/bin/mw75-streamer --version
+          /tmp/wheel-env/bin/python -c "import mw75_streamer.server, mw75_streamer.panel"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # Single required status check for branch protection: it passes only when
+  # every job above passed, so the matrix can change without ruleset edits.
+  ci-result:
+    name: CI result
+    if: always()
+    needs: [lint, test, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job succeeded
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
+      - run: echo "All CI jobs passed."
+
+  publish:
+    name: Publish to PyPI
+    # Trusted publishing (OIDC) is configured for this workflow file on PyPI
+    needs: [lint, test, build]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
     permissions:
       id-token: write
-    
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.11'
-    
-    - name: Install uv
-      uses: astral-sh/setup-uv@v3
-      with:
-        version: "latest"
-    
-    - name: Build package
-      run: |
-        uv venv
-        uv pip install build
-        uv run python -m build
-    
-    - name: Check package
-      run: |
-        uv pip install twine
-        uv run twine check dist/*
-    
-    - name: Publish to PyPI
-      uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Verify the tag matches the package version
+        shell: python
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          import glob, os
+          wheel = os.path.basename(glob.glob("dist/*.whl")[0])
+          version = wheel.split("-")[1]
+          tag = os.environ["TAG"]
+          assert tag == f"v{version}", f"tag {tag} does not match package version {version}"
+          print(f"Publishing {wheel} for tag {tag}")
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
