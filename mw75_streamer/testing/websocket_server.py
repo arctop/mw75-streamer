@@ -21,6 +21,7 @@ try:
 except ImportError:
     WEBSOCKETS_AVAILABLE = False
 
+from ..data.packet_processor import is_lead_off
 from ..utils.logging import get_logger
 
 
@@ -239,7 +240,7 @@ class WebSocketTestServer:
 
         # Check for electrode disconnections and update channel statistics
         if channels:
-            disconnected_channels = [ch for ch, val in channels.items() if abs(val - 8388607) < 1]
+            disconnected_channels = [ch for ch, val in channels.items() if is_lead_off(val)]
             if disconnected_channels:
                 self.disconnection_events += len(disconnected_channels)
                 if self.verbose:
@@ -249,7 +250,7 @@ class WebSocketTestServer:
 
             # Update channel statistics for connected channels
             for ch, val in channels.items():
-                if abs(val - 8388607) >= 1:  # Not disconnected
+                if not is_lead_off(val):
                     if ch not in self.channel_stats:
                         self.channel_stats[ch] = {"min": val, "max": val, "sum": val, "count": 1}
                     else:
@@ -517,57 +518,3 @@ class WebSocketTestServer:
             finally:
                 if keyboard_task and not keyboard_task.done():
                     keyboard_task.cancel()
-
-
-def main() -> None:
-    """CLI entry point for WebSocket test servers"""
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="MW75 EEG WebSocket Test Server",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-
-    parser.add_argument("--host", default="localhost", help="Host to bind to (default: localhost)")
-
-    parser.add_argument(
-        "--port", "-p", type=int, default=8080, help="Port to listen on (default: 8080)"
-    )
-
-    parser.add_argument(
-        "--advanced",
-        "-a",
-        action="store_true",
-        help="Use advanced WebSocket server with detailed statistics and browser support",
-    )
-
-    parser.add_argument(
-        "--verbose",
-        "-v",
-        action="store_true",
-        help="Enable verbose logging (packet details, stats, warnings)",
-    )
-
-    args = parser.parse_args()
-
-    try:
-        server: SimpleWebSocketServer | WebSocketTestServer
-        if args.advanced:
-            server = WebSocketTestServer(args.host, args.port, args.verbose)
-        else:
-            server = SimpleWebSocketServer(args.host, args.port, args.verbose)
-
-        asyncio.run(server.start())
-
-    except KeyboardInterrupt:
-        print("\nServer stopped by user")
-    except ImportError as e:
-        print(f"{e}")
-        sys.exit(1)
-    except Exception as e:
-        print(f"Error: {e}")
-        sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()

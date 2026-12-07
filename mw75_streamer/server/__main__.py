@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import sys
 
+from .. import __version__
 from ..utils.logging import get_logger, setup_logging
 from .ws_server import MW75Device, MW75WebSocketServer
 
@@ -15,13 +16,15 @@ from .ws_server import MW75Device, MW75WebSocketServer
 async def main() -> None:
     """Main entry point for MW75 WebSocket server"""
     parser = argparse.ArgumentParser(
+        prog="mw75-server",
         description="MW75 WebSocket Server - Remote Control Mode",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python -m mw75_streamer.server                    # Start on default port 8080
-  python -m mw75_streamer.server --port 9000        # Start on custom port
-  python -m mw75_streamer.server --host 0.0.0.0     # Listen on all interfaces
+  mw75-server                       # Start on default port 8080
+  mw75-server --port 9000           # Start on a custom port
+  mw75-server --host 0.0.0.0        # Listen on all interfaces
+  mw75-server --mock                # Simulated headset, no hardware needed
 
 WebSocket Protocol:
   Multiple clients can connect simultaneously. One client controls device connection.
@@ -49,6 +52,8 @@ WebSocket Protocol:
         action="store_true",
         help="Use mock MW75 device for development (no hardware required, cross-platform)",
     )
+
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args()
 

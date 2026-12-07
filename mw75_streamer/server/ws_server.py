@@ -1317,14 +1317,4 @@ class MW75WebSocketServer:
 
     async def _send_eeg_data(self, packet: EEGPacket) -> None:
         """Send EEG data packet to all clients"""
-        eeg_data = {
-            "timestamp": packet.timestamp,
-            "event_id": packet.event_id,
-            "counter": packet.counter,
-            "ref": packet.ref,
-            "drl": packet.drl,
-            "channels": {f"ch{i + 1}": packet.channels[i] for i in range(len(packet.channels))},
-            "feature_status": packet.feature_status,
-        }
-
-        await self._broadcast_message(msg_type="eeg_data", data=eeg_data)
+        await self._broadcast_message(msg_type="eeg_data", data=packet.to_dict())

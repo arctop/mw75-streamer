@@ -22,9 +22,15 @@ BATTERY_CMD: Final[bytearray] = bytearray([0x09, 0x9A, 0x03, 0x14, 0xFF])
 EEG_EVENT_ID: Final[int] = 239
 PACKET_SIZE: Final[int] = 63
 SYNC_BYTE: Final[int] = 0xAA
-EEG_SCALING_FACTOR: Final[float] = 0.023842
-SENTINEL_VALUE: Final[int] = 8388607
+EEG_SCALING_FACTOR: Final[float] = 0.023842  # raw ADC counts -> microvolts
+EEG_SAMPLE_RATE_HZ: Final[float] = 500.0
 NUM_EEG_CHANNELS: Final[int] = 12
+
+# A channel whose electrode has no skin contact (lead-off) reports the raw sentinel
+# 8388607 (0x7FFFFF). Channel values are scaled to microvolts like every other
+# sample, so the sentinel arrives as SENTINEL_UV (about 200001.17 uV).
+SENTINEL_VALUE: Final[int] = 8388607
+SENTINEL_UV: Final[float] = SENTINEL_VALUE * EEG_SCALING_FACTOR
 
 # RFCOMM Configuration
 RFCOMM_CHANNEL: Final[int] = 25

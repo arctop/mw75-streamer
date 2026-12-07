@@ -1,7 +1,7 @@
 """
 Data Streamers for MW75 EEG Data
 
-Handles output of EEG data to various destinations: CSV files, WebSocket, and stdout.
+Handles output of EEG data to various destinations: CSV files, WebSocket, LSL and stdout.
 """
 
 import json
@@ -15,11 +15,11 @@ try:
     import websocket
 
     WEBSOCKET_AVAILABLE = True
-except ImportError:
+except ImportError:  # pragma: no cover - websocket-client is a core dependency
     WEBSOCKET_AVAILABLE = False
     websocket = None  # type: ignore
 
-# LSL imports with fallback
+# LSL imports with fallback (pylsl raises RuntimeError when liblsl cannot be loaded)
 try:
     import pylsl
 
@@ -28,9 +28,40 @@ except (ImportError, RuntimeError):
     LSL_AVAILABLE = False
     pylsl = None
 
-from ..config import EEG_CSV_HEADER, EXTRA_CSV_HEADER, NUM_EEG_CHANNELS
+from ..config import (
+    EEG_CSV_HEADER,
+    EEG_SAMPLE_RATE_HZ,
+    EEG_SCALING_FACTOR,
+    EXTRA_CSV_HEADER,
+    NUM_EEG_CHANNELS,
+)
 from ..utils.logging import get_logger
 from .packet_processor import EEGPacket
+
+WEBSOCKET_CONNECT_TIMEOUT = 2.0  # seconds to wait for the WebSocket handshake
+
+
+def _format_value(value: float) -> str:
+    """Format a float compactly (6 significant digits, no trailing zeros)"""
+    return f"{value:g}" if value != 0 else "0"
+
+
+def format_eeg_csv_row(packet: EEGPacket) -> str:
+    """
+    Format an EEG packet as one CSV row matching ``config.EEG_CSV_HEADER``
+
+    Args:
+        packet: EEG packet to format
+
+    Returns:
+        The CSV row without a trailing newline
+    """
+    values = ",".join(_format_value(value) for value in packet.channels)
+    return (
+        f"{packet.timestamp:.3f},{packet.event_id},{packet.counter},"
+        f"{_format_value(packet.ref)},{_format_value(packet.drl)},"
+        f"{values},{packet.feature_status}"
+    )
 
 
 class CSVWriter:
@@ -43,6 +74,9 @@ class CSVWriter:
         Args:
             eeg_path: Path for EEG data CSV file (Event ID 239)
             extra_path: Path for other events CSV file
+
+        Raises:
+            OSError: If a file cannot be created
         """
         self.eeg_file: Any | None = None
         self.extra_file: Any | None = None
@@ -58,7 +92,10 @@ class CSVWriter:
         Open CSV files and write headers
 
         Returns:
-            True if files opened successfully, False otherwise
+            True once the files are open
+
+        Raises:
+            OSError: If a file cannot be created; files opened so far are closed again
         """
         try:
             if self.eeg_path:
@@ -73,29 +110,22 @@ class CSVWriter:
                 self.extra_file.write(EXTRA_CSV_HEADER + "\n")
                 self.extra_file.flush()
 
-            self.logger.info(f"CSV files opened - EEG: {self.eeg_path}, Other: {self.extra_path}")
-            return True
-
-        except Exception as e:
+        except OSError as e:
             self.logger.error(f"Error opening CSV files: {e}")
-            return False
+            self.close()
+            raise
+
+        self.logger.info(f"CSV files opened - EEG: {self.eeg_path}, Other: {self.extra_path}")
+        return True
 
     @staticmethod
     def _format_float(value: float) -> str:
-        """
-        Format float to remove trailing zeros
-
-        Args:
-            value: Float value to format
-
-        Returns:
-            Formatted string representation
-        """
-        return f"{value:g}" if value != 0 else "0"
+        """Format float to remove trailing zeros"""
+        return _format_value(value)
 
     def write_eeg_packet(self, packet: EEGPacket) -> bool:
         """
-        Write EEG packet to CSV file or stdout
+        Write EEG packet to the CSV file, or to stdout when no file is open
 
         Args:
             packet: EEG packet to write
@@ -104,24 +134,12 @@ class CSVWriter:
             True if write successful, False otherwise
         """
         try:
-            # Build CSV line
-            csv_line = (
-                f"{packet.timestamp:.3f},{packet.event_id},{packet.counter},"
-                f"{self._format_float(packet.ref)},{self._format_float(packet.drl)}"
-            )
-
-            for ch_val in packet.channels:
-                csv_line += f",{self._format_float(ch_val)}"
-            csv_line += f",{packet.feature_status}"
-
+            csv_line = format_eeg_csv_row(packet)
             if self.eeg_file:
-                # Write to CSV file
                 self.eeg_file.write(csv_line + "\n")
                 self.eeg_file.flush()
             else:
-                # Output to stdout if no CSV file specified
                 print(csv_line)
-
             return True
 
         except Exception as e:
@@ -195,6 +213,7 @@ class WebSocketStreamer:
         self.client: Any | None = None
         self.connected = False
         self.logger = get_logger(__name__)
+        self._connect_attempt_done = threading.Event()
 
         if url and WEBSOCKET_AVAILABLE:
             self._connect()
@@ -218,13 +237,16 @@ class WebSocketStreamer:
         def on_open(ws: Any) -> None:
             self.connected = True
             self.logger.info(f"WebSocket connected: {self.url}")
+            self._connect_attempt_done.set()
 
         def on_error(ws: Any, error: Any) -> None:
             self.logger.error(f"WebSocket error: {error}")
+            self._connect_attempt_done.set()
 
         def on_close(ws: Any, close_status_code: Any, close_msg: Any) -> None:
             self.connected = False
             self.logger.info(f"WebSocket closed: {close_status_code} - {close_msg}")
+            self._connect_attempt_done.set()
 
         try:
             self.logger.info(f"Connecting to WebSocket: {self.url}")
@@ -237,11 +259,11 @@ class WebSocketStreamer:
                 if self.client:
                     self.client.run_forever()
 
-            ws_thread = threading.Thread(target=run_websocket, daemon=True)
+            ws_thread = threading.Thread(target=run_websocket, daemon=True, name="WebSocketOut")
             ws_thread.start()
 
-            # Wait for connection
-            time.sleep(1.0)
+            # Wait until the handshake succeeds or fails (bounded)
+            self._connect_attempt_done.wait(WEBSOCKET_CONNECT_TIMEOUT)
             return self.connected
 
         except Exception as e:
@@ -262,18 +284,7 @@ class WebSocketStreamer:
             return False
 
         try:
-            eeg_data = {
-                "timestamp": packet.timestamp,
-                "event_id": packet.event_id,
-                "counter": packet.counter,
-                "ref": packet.ref,
-                "drl": packet.drl,
-                "channels": {f"ch{i + 1}": packet.channels[i] for i in range(len(packet.channels))},
-                "feature_status": packet.feature_status,
-                "type": "eeg_data",
-            }
-
-            self.client.send(json.dumps(eeg_data))
+            self.client.send(json.dumps({**packet.to_dict(), "type": "eeg_data"}))
             return True
 
         except Exception as e:
@@ -316,7 +327,7 @@ class StdoutStreamer:
     @staticmethod
     def _format_float(value: float) -> str:
         """Format float to remove trailing zeros"""
-        return f"{value:g}" if value != 0 else "0"
+        return _format_value(value)
 
     def write_eeg_packet(self, packet: EEGPacket) -> bool:
         """
@@ -329,16 +340,7 @@ class StdoutStreamer:
             True if write successful, False otherwise
         """
         try:
-            csv_line = (
-                f"{packet.timestamp:.3f},{packet.event_id},{packet.counter},"
-                f"{self._format_float(packet.ref)},{self._format_float(packet.drl)}"
-            )
-
-            for ch_val in packet.channels:
-                csv_line += f",{self._format_float(ch_val)}"
-            csv_line += f",{packet.feature_status}"
-
-            print(csv_line)
+            print(format_eeg_csv_row(packet))
             return True
 
         except Exception as e:
@@ -356,6 +358,9 @@ class LSLStreamer:
         Args:
             stream_name: Name of the LSL stream (default: "MW75_EEG")
             stream_type: Type of the LSL stream (default: "EEG")
+
+        Raises:
+            ImportError: If pylsl (or its bundled liblsl) is not available
         """
         self.stream_name = stream_name
         self.stream_type = stream_type
@@ -365,9 +370,8 @@ class LSLStreamer:
 
         if not LSL_AVAILABLE:
             raise ImportError(
-                "LSL support not available. Install LSL library:\n"
-                'macOS: brew install labstreaminglayer/tap/lsl && export DYLD_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_LIBRARY_PATH"\n'
-                "Then: pip install pylsl"
+                "LSL support is not installed. Install it with: "
+                'pip install "mw75-streamer[lsl]" (or: uv add "mw75-streamer[lsl]")'
             )
 
         self._create_outlet()
@@ -377,42 +381,28 @@ class LSLStreamer:
         if not LSL_AVAILABLE:
             return
 
+        from .. import __version__
+
         try:
-            # Create stream info
             # MW75 has 12 EEG channels + REF + DRL = 14 channels total
-            n_channels = NUM_EEG_CHANNELS + 2  # 12 EEG + REF + DRL
-            sample_rate = 500.0  # MW75 streams at 500 Hz
+            n_channels = NUM_EEG_CHANNELS + 2
 
             info = pylsl.StreamInfo(
                 name=self.stream_name,
                 type=self.stream_type,
                 channel_count=n_channels,
-                nominal_srate=sample_rate,
+                nominal_srate=EEG_SAMPLE_RATE_HZ,
                 channel_format=pylsl.cf_float32,
                 source_id=f"MW75_{self.stream_name}",
             )
 
             # Add channel information
             channels = info.desc().append_child("channels")
-
-            # REF channel
-            ref_ch = channels.append_child("channel")
-            ref_ch.append_child_value("label", "REF")
-            ref_ch.append_child_value("unit", "microvolts")
-            ref_ch.append_child_value("type", "EEG")
-
-            # DRL channel
-            drl_ch = channels.append_child("channel")
-            drl_ch.append_child_value("label", "DRL")
-            drl_ch.append_child_value("unit", "microvolts")
-            drl_ch.append_child_value("type", "EEG")
-
-            # EEG channels (Ch1-Ch12)
-            for i in range(NUM_EEG_CHANNELS):
-                ch = channels.append_child("channel")
-                ch.append_child_value("label", f"Ch{i + 1}")
-                ch.append_child_value("unit", "microvolts")
-                ch.append_child_value("type", "EEG")
+            for label in ["REF", "DRL"] + [f"Ch{i + 1}" for i in range(NUM_EEG_CHANNELS)]:
+                channel = channels.append_child("channel")
+                channel.append_child_value("label", label)
+                channel.append_child_value("unit", "microvolts")
+                channel.append_child_value("type", "EEG")
 
             # Add acquisition information
             acquisition = info.desc().append_child("acquisition")
@@ -423,8 +413,8 @@ class LSLStreamer:
             # Add processing information
             processing = info.desc().append_child("processing")
             processing.append_child_value("software", "MW75 EEG Streamer")
-            processing.append_child_value("version", "1.0.2")
-            processing.append_child_value("scaling_factor", "0.023842")
+            processing.append_child_value("version", __version__)
+            processing.append_child_value("scaling_factor", str(EEG_SCALING_FACTOR))
             processing.append_child_value("developer", "Arctop")
 
             # Create outlet
@@ -433,7 +423,7 @@ class LSLStreamer:
             self.logger.info(f"LSL stream created: {self.stream_name}")
             self.logger.info(f"   Type: {self.stream_type}")
             self.logger.info(f"   Channels: {n_channels} (REF, DRL, Ch1-Ch12)")
-            self.logger.info(f"   Sample Rate: {sample_rate} Hz")
+            self.logger.info(f"   Sample Rate: {EEG_SAMPLE_RATE_HZ} Hz")
             self.logger.info("   Format: float32")
 
         except Exception as e:
@@ -443,6 +433,9 @@ class LSLStreamer:
     def send_eeg_data(self, packet: EEGPacket) -> bool:
         """
         Send EEG packet to LSL stream
+
+        The sample is stamped with its receive time converted to LSL's clock
+        (``pylsl.local_clock()``), so it lines up with other LSL streams.
 
         Args:
             packet: EEG packet to send
@@ -457,9 +450,9 @@ class LSLStreamer:
             # Prepare data: [REF, DRL, Ch1, Ch2, ..., Ch12]
             sample = [packet.ref, packet.drl, *packet.channels]
 
-            # Send sample with timestamp
-            # LSL uses pylsl.local_clock() for high-precision timing
-            self.outlet.push_sample(sample, timestamp=packet.timestamp)
+            # packet.timestamp is wall-clock time; LSL expects local_clock() time
+            lsl_timestamp = packet.timestamp + (pylsl.local_clock() - time.time())
+            self.outlet.push_sample(sample, timestamp=lsl_timestamp)
 
             return True
 
@@ -478,7 +471,7 @@ class LSLStreamer:
             except Exception as e:
                 self.logger.error(f"Error closing LSL stream: {e}")
 
-    def get_stream_info(self) -> dict:
+    def get_stream_info(self) -> dict[str, Any]:
         """
         Get information about the current LSL stream
 

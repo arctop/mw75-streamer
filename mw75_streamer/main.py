@@ -15,6 +15,7 @@ from collections.abc import Callable
 from logging import Logger
 from typing import TYPE_CHECKING, Any
 
+from . import __version__
 from .data.packet_processor import PacketProcessor
 from .utils.logging import get_logger, setup_logging
 
@@ -81,15 +82,8 @@ class MW75Streamer:
         self.websocket_streamer = WebSocketStreamer(websocket_url)
         self.verbose = verbose
 
-        # Initialize LSL streamer with error handling
-        self.lsl_streamer = None
-        if lsl_stream_name:
-            try:
-                self.lsl_streamer = LSLStreamer(lsl_stream_name)
-            except ImportError as e:
-                self.logger = get_logger(__name__)
-                self.logger.error(f"Failed to initialize LSL streamer: {e}")
-                sys.exit(1)
+        # LSL output is optional; a missing pylsl/liblsl raises ImportError to the caller
+        self.lsl_streamer = LSLStreamer(lsl_stream_name) if lsl_stream_name else None
 
         # Suppress stdout printing when browser panel is used or custom callback is provided
         if panel_server is not None:
@@ -203,19 +197,7 @@ class MW75Streamer:
             self._rate_times = [t for t in self._rate_times if t > five_sec_ago]
 
             # Publish EEG
-            self.panel_server.publish_eeg(
-                {
-                    "timestamp": packet.timestamp,
-                    "event_id": packet.event_id,
-                    "counter": packet.counter,
-                    "ref": packet.ref,
-                    "drl": packet.drl,
-                    "channels": {
-                        f"ch{i + 1}": packet.channels[i] for i in range(len(packet.channels))
-                    },
-                    "feature_status": packet.feature_status,
-                }
-            )
+            self.panel_server.publish_eeg(packet.to_dict())
 
             # Throttle stats emission to 5 Hz
             if now - self._last_stats_emit > 0.2:
@@ -288,7 +270,7 @@ class MW75Streamer:
             self.logger.info("Mock device connected - streaming synthetic data at ~500Hz")
 
             # Run mock streaming loop (blocking call, runs in executor)
-            await asyncio.get_event_loop().run_in_executor(
+            await asyncio.get_running_loop().run_in_executor(
                 None, self.mock_rfcomm_manager.run_until_stopped
             )
 
@@ -328,83 +310,102 @@ class MW75Streamer:
         self.logger.info("Cleanup complete - stream stopped safely")
 
 
-def parse_arguments() -> argparse.Namespace:
-    """Parse command line arguments"""
+def build_parser() -> argparse.ArgumentParser:
+    """Build the ``mw75-streamer`` command-line parser"""
     parser = argparse.ArgumentParser(
-        description="MW75 EEG Streamer - Stream EEG data to CSV files and/or WebSocket",
+        prog="mw75-streamer",
+        description=(
+            "Stream 12-channel EEG from MW75 Neuro headphones to CSV files, a WebSocket\n"
+            "server, Lab Streaming Layer, a browser dashboard, or stdout."
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Examples:
-  python -m mw75_streamer                                   # EEG data to stdout
-  python -m mw75_streamer --browser                         # Open dashboard panel
-  python -m mw75_streamer > eeg_data.csv                    # Redirect stdout to file
-  python -m mw75_streamer --csv eeg_data.csv                # EEG to CSV file
-  python -m mw75_streamer --csv eeg.csv --extra events.csv  # Both CSV files
-  python -m mw75_streamer --ws ws://localhost:8080          # WebSocket streaming only
-  python -m mw75_streamer --lsl MW75_EEG                    # LSL streaming only
+examples:
+  mw75-streamer                                  EEG data to stdout (CSV format)
+  mw75-streamer --browser                        open the live dashboard in your browser
+  mw75-streamer --csv eeg.csv                    EEG to a CSV file
+  mw75-streamer --csv eeg.csv --extra events.csv EEG and other device events to CSV files
+  mw75-streamer --ws ws://localhost:8080         stream JSON packets to a WebSocket server
+  mw75-streamer --lsl MW75_EEG                   publish a Lab Streaming Layer outlet
+  mw75-streamer --mock --browser                 try everything without hardware
+
+The single-dash forms (-csv, -extra, -ws, -lsl) are still accepted.
 """,
     )
 
-    parser.add_argument(
-        "-csv",
+    outputs = parser.add_argument_group("outputs (combine as many as you like)")
+    outputs.add_argument(
+        "--csv",
         "--csv-file",
-        help="Output file for EEG data (Event ID 239). If not specified, EEG data prints to stdout",
+        "-csv",
+        dest="csv_file",
+        metavar="PATH",
+        help="write EEG packets (event ID 239) to a CSV file; without any output, EEG goes to stdout",
     )
-
-    parser.add_argument(
-        "-extra",
+    outputs.add_argument(
+        "--extra",
         "--extra-file",
-        help="Output file for other events (non-EEG). Default: other_events.csv if CSV mode is used",
+        "-extra",
+        dest="extra_file",
+        metavar="PATH",
+        help="write non-EEG device events to a second CSV file (discarded otherwise)",
     )
-
-    parser.add_argument(
-        "-ws",
+    outputs.add_argument(
+        "--ws",
         "--websocket",
-        help="WebSocket URL for real-time EEG streaming (ws://host:port/path or wss://host:port/path)",
+        "-ws",
+        dest="websocket",
+        metavar="URL",
+        help="stream EEG packets as JSON to a WebSocket server (ws:// or wss://)",
     )
-
-    parser.add_argument(
-        "-lsl",
+    outputs.add_argument(
+        "--lsl",
         "--lsl-stream",
-        help='LSL stream name for Lab Streaming Layer output (e.g., "MW75_EEG")',
+        "-lsl",
+        dest="lsl_stream",
+        metavar="NAME",
+        help='publish a Lab Streaming Layer outlet with this name (e.g. "MW75_EEG"); needs pylsl',
+    )
+    outputs.add_argument(
+        "-b",
+        "--browser",
+        action="store_true",
+        help="serve the live dashboard and open it in your browser",
     )
 
-    parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
+    panel = parser.add_argument_group("dashboard")
+    panel.add_argument(
+        "--panel-host",
+        default="localhost",
+        help="interface for the dashboard server (default: %(default)s)",
+    )
+    panel.add_argument(
+        "--panel-port",
+        type=int,
+        default=8090,
+        help="port for the dashboard server (default: %(default)s)",
+    )
 
     parser.add_argument(
         "--mock",
         action="store_true",
-        help="Use mock MW75 device for development (no hardware required, cross-platform)",
+        help="use a simulated headset (no hardware needed, works on every platform)",
     )
+    parser.add_argument("-v", "--verbose", action="store_true", help="enable debug logging")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    return parser
 
-    # Browser dashboard panel
-    parser.add_argument(
-        "-b",
-        "--browser",
-        action="store_true",
-        help="Open browser dashboard (panel) and start internal WebSocket relay",
-    )
-    parser.add_argument(
-        "--panel-host",
-        default="localhost",
-        help="Host for internal panel WebSocket relay (default: localhost)",
-    )
-    parser.add_argument(
-        "--panel-port",
-        type=int,
-        default=8090,
-        help="Port for internal panel WebSocket relay (default: 8090)",
-    )
 
-    args = parser.parse_args()
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
+    """
+    Parse command line arguments
 
-    # Handle default values and validation
+    Exits with status 2 on invalid arguments and 0 after ``--help``/``--version``.
+    """
+    args = build_parser().parse_args(argv)
+
     if not args.csv_file and not args.websocket and not args.lsl_stream and not args.browser:
-        print(
-            "No output specified - streaming EEG data to stdout",
-            file=sys.stderr,
-        )
-    # Don't default extra_file anymore - let it be None to skip extra events
+        print("No output specified - streaming EEG data to stdout", file=sys.stderr)
 
     return args
 
@@ -419,26 +420,31 @@ def show_output_configuration(args: argparse.Namespace, logger: Logger) -> None:
             logger.info(f"Other Events CSV: {args.extra_file}")
         else:
             logger.info("Other Events: discarded (use --extra to save)")
-    elif args.websocket:
+    if args.websocket:
         logger.info(f"WebSocket EEG Stream: {args.websocket}")
-    elif args.lsl_stream:
+    if args.lsl_stream:
         logger.info(f"LSL Stream: {args.lsl_stream} (Lab Streaming Layer)")
-    elif args.browser:
-        logger.info("Browser Dashboard Panel")
-    else:
+    if args.browser:
+        logger.info("Browser dashboard")
+    if not (args.csv_file or args.websocket or args.lsl_stream or args.browser):
         logger.info("EEG Data: stdout (console)")
 
     logger.info("Press Ctrl+C to stop streaming")
 
 
-async def main() -> None:
-    """Main entry point for the MW75 EEG streamer"""
-    try:
-        args = parse_arguments()
-    except SystemExit:
-        return
+async def main(args: argparse.Namespace | None = None) -> int:
+    """
+    Run the streamer CLI
 
-    # Setup logging
+    Args:
+        args: Parsed arguments; parsed from ``sys.argv`` when omitted
+
+    Returns:
+        Process exit code (0 on a clean stop, 1 on failure)
+    """
+    if args is None:
+        args = parse_arguments()
+
     setup_logging(args.verbose, "mw75_streamer")
     logger = get_logger(__name__)
 
@@ -450,35 +456,30 @@ async def main() -> None:
         logger.info(
             "For cross-platform support contributions, see: https://github.com/arctop/mw75-streamer/blob/main/CONTRIBUTING.md"
         )
-        return
+        return 1
 
     # Optional panel server for browser dashboard
     panel_server: PanelServer | None = None
     ws_log_handler: WebSocketLogHandler | None = None
 
-    if getattr(args, "browser", False):
-        try:
-            panel_server = PanelServer(
-                host=getattr(args, "panel_host", "localhost"),
-                port=getattr(args, "panel_port", 8090),
-            )
-        except ImportError as e:
-            logger.error(str(e))
-            panel_server = None
+    if args.browser:
+        panel_server = PanelServer(host=args.panel_host, port=args.panel_port)
 
-    # Show configuration
     show_output_configuration(args, logger)
 
-    # Create and start streamer
-    streamer = MW75Streamer(
-        csv_file=args.csv_file,
-        extra_file=args.extra_file,
-        websocket_url=args.websocket,
-        lsl_stream_name=args.lsl_stream,
-        panel_server=panel_server,
-        verbose=args.verbose,
-        use_mock=args.mock,
-    )
+    try:
+        streamer = MW75Streamer(
+            csv_file=args.csv_file,
+            extra_file=args.extra_file,
+            websocket_url=args.websocket,
+            lsl_stream_name=args.lsl_stream,
+            panel_server=panel_server,
+            verbose=args.verbose,
+            use_mock=args.mock,
+        )
+    except (ImportError, OSError, RuntimeError) as e:
+        logger.error(f"Could not start the streamer: {e}")
+        return 1
 
     # Start panel server and open browser if requested
     if panel_server:
@@ -501,39 +502,37 @@ async def main() -> None:
         except Exception:
             logger.warning("Failed to open browser automatically. Open panel/panel.html manually.")
 
-    success = await streamer.start_streaming()
+    try:
+        success = await streamer.start_streaming()
+    finally:
+        if panel_server:
+            try:
+                if ws_log_handler:
+                    logging.getLogger("mw75_streamer").removeHandler(ws_log_handler)
+                panel_server.stop_background()
+            except Exception:
+                pass
 
     if not success:
         logger.error("Streaming failed")
-        sys.exit(1)
-
-    # Cleanup panel server
-    if panel_server:
-        try:
-            top_logger = logging.getLogger("mw75_streamer")
-            if ws_log_handler:
-                top_logger.removeHandler(ws_log_handler)
-            panel_server.stop_background()
-        except Exception:
-            pass
+        return 1
+    return 0
 
 
-def cli_main() -> None:
-    """Synchronous entry point for CLI console scripts"""
+def cli_main(argv: list[str] | None = None) -> None:
+    """Synchronous entry point for the ``mw75-streamer`` console script"""
+    args = parse_arguments(argv)
     try:
-        asyncio.run(main())
+        exit_code = asyncio.run(main(args))
     except KeyboardInterrupt:
+        # Ctrl+C is the normal way to stop streaming
         print("\nInterrupted by user", file=sys.stderr)
+        exit_code = 0
     except Exception as e:
         print(f"\nUnexpected error: {e}", file=sys.stderr)
-        sys.exit(1)
+        exit_code = 1
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        print("\nInterrupted by user", file=sys.stderr)
-    except Exception as e:
-        print(f"\nUnexpected error: {e}", file=sys.stderr)
-        sys.exit(1)
+    cli_main()

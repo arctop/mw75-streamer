@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import sys
 
+from .. import __version__
 from ..utils.logging import get_logger, setup_logging
 from .websocket_server import SimpleWebSocketServer, WebSocketTestServer
 
@@ -15,18 +16,19 @@ from .websocket_server import SimpleWebSocketServer, WebSocketTestServer
 def parse_arguments() -> argparse.Namespace:
     """Parse command line arguments"""
     parser = argparse.ArgumentParser(
+        prog="mw75-test-server",
         description="MW75 WebSocket Test Server - Validate EEG streaming functionality",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python -m mw75_streamer.testing                    # Simple test server
-  python -m mw75_streamer.testing --advanced         # Advanced test server with stats
-  python -m mw75_streamer.testing --port 9000        # Custom port
-  python -m mw75_streamer.testing --host 0.0.0.0     # Listen on all interfaces
+  mw75-test-server                     # Simple test server
+  mw75-test-server --advanced          # Advanced test server with stats
+  mw75-test-server --port 9000         # Custom port
+  mw75-test-server --host 0.0.0.0      # Listen on all interfaces
 
 Usage:
   1. Start the test server
-  2. In another terminal: python -m mw75_streamer -ws ws://localhost:8080
+  2. In another terminal: mw75-streamer --ws ws://localhost:8080 (add --mock without hardware)
   3. For browser visualization:
      - Advanced server: Press 'b' + Enter to auto-open browser
      - Or manually open eeg_test_client.html in browser
@@ -35,15 +37,19 @@ Usage:
 
     parser.add_argument("--host", default="localhost", help="Host to bind to (default: localhost)")
 
-    parser.add_argument("--port", type=int, default=8080, help="Port to listen on (default: 8080)")
+    parser.add_argument(
+        "--port", "-p", type=int, default=8080, help="Port to listen on (default: 8080)"
+    )
 
     parser.add_argument(
         "--advanced",
+        "-a",
         action="store_true",
         help="Use advanced server with detailed statistics and browser support",
     )
 
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     return parser.parse_args()
 
@@ -81,11 +87,8 @@ async def run_server(args: argparse.Namespace) -> bool:
 
 
 def main() -> None:
-    """Main entry point"""
-    try:
-        args = parse_arguments()
-    except SystemExit:
-        return
+    """Main entry point (exits with status 2 on invalid arguments)"""
+    args = parse_arguments()
 
     # Setup logging
     setup_logging(args.verbose, "mw75_streamer.testing")
