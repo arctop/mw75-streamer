@@ -620,7 +620,9 @@ accepts:
 - **Its own dashboard reached through an IP address or a local name,** such as
   ``http://192.168.1.5:8080/``. The page's origin must match the address used to
   reach the server, and the host must be an IP address, a name without dots, or a
-  name ending in ``.local``.
+  name ending in ``.local``. Names are accepted only from other computers, because
+  someone on your network could point such a name at your computer; on the
+  computer running the server, use ``localhost``.
 - **Origins given with** ``--allow-origin``.
 
 Everything else gets HTTP 403, and the server logs a warning that names the refused

@@ -32,7 +32,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
-- The dashboard, control and test servers now check the `Origin` header of WebSocket connections. Browsers let any website open a WebSocket to `localhost`, so before this change any page you visited could read the EEG stream or, with `mw75-server`, connect and disconnect the headset. Pages served by this computer, the server's own dashboard and clients that are not browsers are accepted as before. Web apps hosted elsewhere need `mw75-server --allow-origin https://app.example.com` (repeatable); `--allow-origin '*'` restores the old behavior. `mw75-test-server --advanced` has the same option, for a streamer that connects to it through a DNS name.
+- The dashboard, control and test servers now check the `Origin` header of WebSocket connections. Browsers let any website open a WebSocket to `localhost`, so before this change any page you visited could read the EEG stream or, with `mw75-server`, connect and disconnect the headset. Clients that send no `Origin` (most non-browser clients), pages served by this computer and the server's own dashboard are accepted. Web apps hosted elsewhere need `mw75-server --allow-origin https://app.example.com` (repeatable); `--allow-origin '*'` restores the old behavior. Clients that send an `Origin` built from a DNS name, such as `websocket-client` (used by `mw75-streamer --ws`), also need `--allow-origin` for that name; `mw75-test-server --advanced` has the same option.
 
 ### Fixed
 

@@ -68,27 +68,65 @@ def dashboard_html(ws_path: str = DEFAULT_WS_PATH) -> bytes:
     return page.encode("utf-8")
 
 
+def browser_url(host: str, port: int) -> str:
+    """
+    Address a browser on this computer uses to open the dashboard of a server
+
+    Args:
+        host: Host the server listens on; all-interfaces addresses become localhost
+        port: Port the server listens on
+
+    Returns:
+        The http URL of the dashboard page
+    """
+    if host in ("", "0.0.0.0", "::"):
+        host = "localhost"
+    elif ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{port}/"
+
+
 def is_websocket_upgrade(request: Request) -> bool:
     """Whether an HTTP request asks to open a WebSocket"""
     return "websocket" in request.headers.get("Upgrade", "").lower()
 
 
-def _cannot_be_rebound(hostname: str) -> bool:
-    """
-    Whether a website's DNS cannot point this host name at another computer
-
-    IP addresses, single-label names and ``.local`` names are resolved locally,
-    which rules out DNS rebinding (a website re-pointing its own domain).
-    """
+def _is_ip_address(hostname: str) -> bool:
     try:
         ipaddress.ip_address(hostname)
-        return True
     except ValueError:
-        return "." not in hostname or hostname.endswith(".local")
+        return False
+    return True
+
+
+def _is_local_name(hostname: str) -> bool:
+    """
+    Whether no website's DNS can answer for this host name
+
+    Single-label and ``.local`` names are resolved on the local network, which
+    rules out DNS rebinding by a website (re-pointing its own domain at this
+    computer). Someone on the same network still can, so these names are only
+    trusted for connections that do not come over loopback.
+    """
+    return "." not in hostname or hostname.endswith(".local")
+
+
+def is_loopback(address: object) -> bool:
+    """Whether a peer address (``(host, port, ...)``) is on this computer's loopback"""
+    try:
+        ip = ipaddress.ip_address(address[0])  # type: ignore[index]
+    except (TypeError, ValueError, IndexError, KeyError):
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
 
 
 def origin_allowed(
-    origin: str | None, host: str | None = None, allowed: Collection[str] = ()
+    origin: str | None,
+    host: str | None = None,
+    allowed: Collection[str] = (),
+    via_loopback: bool = False,
 ) -> bool:
     """
     Whether a WebSocket handshake with this ``Origin`` header may proceed
@@ -98,13 +136,16 @@ def origin_allowed(
     - no Origin (not a browser)
     - origins in ``allowed``, or any origin when ``allowed`` contains ``*``
     - pages served by this computer (``localhost``, ``127.0.0.1``, ``[::1]``)
-    - pages served by this server itself, reached by IP address or local name
-      (for example the dashboard opened as ``http://192.168.1.5:8080/``)
+    - pages served by this server itself, reached by IP address (for example
+      the dashboard opened as ``http://192.168.1.5:8080/``), or by a local name
+      from another computer
 
     Args:
         origin: The request's Origin header; None when the client is not a browser
         host: The request's Host header
         allowed: Extra origins, such as ``https://app.example.com``
+        via_loopback: Whether the connection comes over this computer's loopback,
+            as it does for a page whose local name was re-pointed at this computer
 
     Returns:
         True to accept the connection
@@ -114,12 +155,12 @@ def origin_allowed(
     if LOCAL_ORIGIN.fullmatch(origin):
         return True
     parts = urlsplit(origin)
-    return (
-        host is not None
-        and parts.scheme in ("http", "https")
-        and parts.netloc.lower() == host.lower()
-        and _cannot_be_rebound(parts.hostname or "")
-    )
+    if host is None or parts.scheme not in ("http", "https"):
+        return False
+    if parts.netloc.lower() != host.lower():
+        return False
+    hostname = parts.hostname or ""
+    return _is_ip_address(hostname) or (not via_loopback and _is_local_name(hostname))
 
 
 def dashboard_request_handler(
@@ -163,7 +204,8 @@ def dashboard_request_handler(
                 host = request.headers.get("Host")
             except MultipleValuesError:
                 return connection.respond(HTTPStatus.BAD_REQUEST, "Duplicate header\n")
-            if origin_allowed(origin, host, allowed):
+            via_loopback = is_loopback(getattr(connection, "remote_address", None))
+            if origin_allowed(origin, host, allowed, via_loopback):
                 return None
             message = f"Refused a WebSocket connection from {origin}"
             if origin not in warned and len(warned) < MAX_WARNED_ORIGINS:

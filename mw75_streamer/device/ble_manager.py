@@ -145,9 +145,16 @@ class BLEManager:
         """
         self.logger.info("Scanning for MW75...")
 
-        device = await BleakScanner.find_device_by_filter(
-            is_mw75_advertisement, timeout=BLE_DISCOVERY_TIMEOUT
-        )
+        advertised_names: dict[str, str] = {}
+
+        def match(device: BLEDevice, advertisement: AdvertisementData) -> bool:
+            if not is_mw75_advertisement(device, advertisement):
+                return False
+            if advertisement.local_name:
+                advertised_names[device.address] = advertisement.local_name
+            return True
+
+        device = await BleakScanner.find_device_by_filter(match, timeout=BLE_DISCOVERY_TIMEOUT)
         if device is None:
             self.logger.error(
                 f"MW75 not found within {BLE_DISCOVERY_TIMEOUT:g}s. Make sure the headset "
@@ -155,7 +162,10 @@ class BLEManager:
             )
             return None
 
-        self.device_name = device.name or MW75_DEVICE_NAME_PATTERN
+        # The full name finds the paired data channel and this headset again at shutdown
+        self.device_name = (
+            device.name or advertised_names.get(device.address) or MW75_DEVICE_NAME_PATTERN
+        )
         self.device_address = device.address
         self.logger.info(f"Found MW75: {self.device_name} ({device.address})")
 

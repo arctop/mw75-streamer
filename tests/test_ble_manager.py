@@ -169,13 +169,15 @@ class FakeClient:
 
 class FakeScanner:
     devices: ClassVar[list[BLEDevice]] = [HEADSET]
+    local_names: ClassVar[dict[str, str]] = {}  # advertised names, by address
 
     @staticmethod
     async def find_device_by_filter(
         filterfunc: Callable[[BLEDevice, AdvertisementData], bool], timeout: float
     ) -> BLEDevice | None:
         for device in FakeScanner.devices:
-            if filterfunc(device, _advertisement(device.name)):
+            local_name = FakeScanner.local_names.get(device.address, device.name)
+            if filterfunc(device, _advertisement(local_name)):
                 return device
         return None
 
@@ -192,6 +194,7 @@ def delays(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     FakeClient.script = {}
     FakeClient.fail_connect = False
     FakeScanner.devices = [HEADSET]
+    FakeScanner.local_names = {}
     monkeypatch.setattr(ble_manager, "BleakClient", FakeClient)
     monkeypatch.setattr(ble_manager, "BleakScanner", FakeScanner)
     monkeypatch.setattr(ble_manager.asyncio, "sleep", fake_sleep)
@@ -231,6 +234,14 @@ def test_raw_mode_failure_aborts_activation(delays: list[float]) -> None:
 
     (client,) = FakeClient.instances
     assert client.disconnects == 1 and manager.client is None
+
+
+def test_name_from_the_advertisement_is_kept(delays: list[float]) -> None:
+    unnamed = BLEDevice("AA:BB:CC:DD:EE:01", None, details=None)
+    FakeScanner.devices = [unnamed]
+    FakeScanner.local_names = {unnamed.address: "MW75 Neuro"}
+
+    assert asyncio.run(BLEManager().discover_and_activate()) == "MW75 Neuro"
 
 
 def test_headset_not_found(delays: list[float]) -> None:

@@ -167,3 +167,17 @@ def test_lsl_streamer_explains_how_to_install(monkeypatch: pytest.MonkeyPatch) -
 
     with pytest.raises(ImportError, match=r"mw75-streamer\[lsl\]"):
         LSLStreamer("TEST")
+
+
+def test_missing_lsl_leaves_no_outputs_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from mw75_streamer import MW75Streamer
+
+    monkeypatch.setattr(streamers, "LSL_AVAILABLE", False)
+    csv_path = tmp_path / "eeg.csv"
+
+    with pytest.raises(ImportError):
+        MW75Streamer(csv_file=str(csv_path), lsl_stream_name="TEST", use_mock=True)
+
+    assert not csv_path.exists()

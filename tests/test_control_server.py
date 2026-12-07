@@ -180,3 +180,47 @@ def test_browser_origins_need_to_be_allowed() -> None:
             assert await status_for(port, "https://other.example.com") == 403
 
     run(session)
+
+
+def test_a_stalled_stream_is_reported_once_and_stops_the_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import mw75_streamer.config as config
+
+    monkeypatch.setattr(config, "DATA_PACKET_TIMEOUT", 0.4)
+    monkeypatch.setattr(config, "DATA_TIMEOUT_CHECK_INTERVAL", 0.05)
+    stalled = False
+    original = MW75WebSocketServer._handle_device_data
+
+    def handle_device_data(self: MW75WebSocketServer, data: bytes) -> None:
+        if not stalled:
+            original(self, data)
+
+    monkeypatch.setattr(MW75WebSocketServer, "_handle_device_data", handle_device_data)
+
+    async def session() -> None:
+        nonlocal stalled
+        async with running_server() as (server, port), connect(f"ws://127.0.0.1:{port}") as ws:
+            await expect(ws, "status", state="idle")
+            await send(ws, "connect", {"auto_reconnect": False})
+            await expect(ws, "status", state="connected")
+            await expect(ws, "eeg_data")
+
+            stalled = True
+            errors: list[str] = []
+            while True:
+                message = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+                if message["type"] == "error":
+                    errors.append(message["data"]["code"])
+                if message["type"] == "status" and message["data"].get("state") == "disconnected":
+                    break
+            assert errors == ["DATA_STREAM_TIMEOUT"]
+            assert server.mock_rfcomm_manager is None
+
+            # The headset can be connected again
+            stalled = False
+            await send(ws, "connect", {"auto_reconnect": False})
+            await expect(ws, "status", state="connected")
+            await expect(ws, "eeg_data")
+
+    run(session)

@@ -77,12 +77,12 @@ class MW75Streamer:
         self.eeg_callback = eeg_callback
         self.raw_data_callback = raw_data_callback
         self.other_event_callback = other_event_callback
+        # LSL output is optional; a missing pylsl/liblsl raises ImportError to the caller.
+        # It is created first, so that error leaves no open files or connections behind.
+        self.lsl_streamer = LSLStreamer(lsl_stream_name) if lsl_stream_name else None
         self.csv_writer = CSVWriter(csv_file, extra_file)
         self.websocket_streamer = WebSocketStreamer(websocket_url)
         self.verbose = verbose
-
-        # LSL output is optional; a missing pylsl/liblsl raises ImportError to the caller
-        self.lsl_streamer = LSLStreamer(lsl_stream_name) if lsl_stream_name else None
 
         # Suppress stdout printing when browser panel is used or custom callback is provided
         if panel_server is not None:
@@ -241,6 +241,7 @@ class MW75Streamer:
             True if streaming completed successfully, False otherwise
         """
         success = False
+        canceled = False
         try:
             self.logger.info("MW75 EEG Streamer - Starting...")
             self._publish_device_state("connecting")
@@ -255,12 +256,15 @@ class MW75Streamer:
             success = bool(success)
             return success
 
+        except asyncio.CancelledError:
+            canceled = True  # Ctrl+C in mock mode: a normal stop
+            raise
         except Exception as e:
             self.logger.error(f"Error during streaming: {e}")
             return False
         finally:
             await self._cleanup()
-            self._publish_device_state("stopped" if success else "error")
+            self._publish_device_state("stopped" if success or canceled else "error")
 
     def _publish_device_state(self, state: str) -> None:
         """Tell the dashboard about the headset (no-op without ``--browser``)"""
@@ -276,7 +280,8 @@ class MW75Streamer:
             info["name"] = ble.device_name
             info["address"] = self.device.device_address
             info["battery_level"] = ble.battery_level
-        self.panel_server.publish_device(**info)
+        # Cleanup forgets the headset's details; keep the last known ones
+        self.panel_server.publish_device(**{k: v for k, v in info.items() if v is not None})
 
     async def _start_mock_streaming(self) -> bool:
         """Start mock device streaming"""

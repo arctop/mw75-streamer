@@ -1,6 +1,7 @@
 """Panel server: the dashboard over HTTP, the WebSocket relay and the streamer wiring."""
 
 import asyncio
+import contextlib
 import json
 import socket
 import threading
@@ -113,6 +114,29 @@ def test_mock_streamer_feeds_the_dashboard(panel: PanelServer) -> None:
     assert {"eeg_data", "stats", "device"} <= types
     assert states[:2] == ["connecting", "streaming"]
     assert states[-1] == "stopped"
+
+
+def test_ctrl_c_shows_a_stopped_headset_with_its_details(panel: PanelServer) -> None:
+    async def session() -> dict[str, Any]:
+        streamer = MW75Streamer(use_mock=True, panel_server=panel)
+        async with connect(f"ws://127.0.0.1:{panel.port}/ws") as ws:
+            await _wait_for_client(panel)
+            task = asyncio.create_task(streamer.start_streaming())
+            message: dict[str, Any] = {}
+            while message.get("state") != "streaming":
+                message = await _receive(ws)
+
+            task.cancel()  # what asyncio.run() does on Ctrl+C
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            while message.get("type") != "device" or message.get("state") == "streaming":
+                message = await _receive(ws)
+            return message
+
+    final = asyncio.run(session())
+
+    assert final["state"] == "stopped"
+    assert final["name"] == "MW75-MOCK"
 
 
 def test_refuses_pages_from_other_websites(panel: PanelServer) -> None:

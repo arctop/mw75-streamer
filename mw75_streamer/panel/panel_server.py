@@ -17,7 +17,7 @@ from websockets.asyncio.server import Server, ServerConnection, broadcast, serve
 from websockets.exceptions import ConnectionClosed
 
 from ..utils.logging import get_logger
-from ..web import DEFAULT_WS_PATH, dashboard_request_handler
+from ..web import DEFAULT_WS_PATH, browser_url, dashboard_request_handler
 
 QUEUE_SIZE = 4096  # about 8 s of EEG at 500 Hz; newer messages are dropped beyond this
 START_TIMEOUT = 5.0  # seconds to wait for the background server to start
@@ -49,10 +49,7 @@ class PanelServer:
     @property
     def url(self) -> str:
         """Address of the dashboard page"""
-        host = "localhost" if self.host in ("", "0.0.0.0", "::") else self.host
-        if ":" in host:
-            host = f"[{host}]"
-        return f"http://{host}:{self.port}/"
+        return browser_url(self.host, self.port)
 
     async def start(self) -> None:
         """Start the server in the current event loop"""

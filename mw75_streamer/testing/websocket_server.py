@@ -19,7 +19,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ..data.packet_processor import is_lead_off
 from ..utils.logging import get_logger
-from ..web import dashboard_request_handler
+from ..web import browser_url, dashboard_request_handler
 
 BROWSER_PATH = "/browser"  # WebSocket path for dashboards; every other path is a streamer
 
@@ -144,8 +144,7 @@ class WebSocketTestServer:
     @property
     def dashboard_url(self) -> str:
         """Address of the dashboard page served by this server"""
-        host = "localhost" if self.host in ("", "0.0.0.0", "::") else self.host
-        return f"http://{host}:{self.port}/"
+        return browser_url(self.host, self.port)
 
     async def handle_client(self, websocket: Any) -> None:
         """Handle incoming WebSocket connections"""

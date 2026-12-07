@@ -23,7 +23,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ..data.packet_processor import EEGPacket, PacketProcessor
 from ..utils.logging import get_logger
-from ..web import dashboard_request_handler
+from ..web import browser_url, dashboard_request_handler
 
 # Platform-specific imports
 # For type checking, always resolve through mw75_device (it picks the platform's
@@ -145,6 +145,8 @@ class MW75WebSocketServer:
         # Data streaming health monitoring
         self.last_packet_time: float | None = None
         self.data_timeout_task: asyncio.Task | None = None
+        # Set when the data timeout monitor has reported a stall for this connection
+        self._data_timeout_reported = False
 
         # Device connection task
         self.device_connection_task: asyncio.Task | None = None
@@ -165,7 +167,7 @@ class MW75WebSocketServer:
         print("MW75 WebSocket Server - Remote Control Mode")
         print("=" * 80)
         print(f"Starting server on ws://{self.host}:{self.port}")
-        print(f"Dashboard: http://{self.host}:{self.port}/")
+        print(f"Dashboard: {browser_url(self.host, self.port)}")
         print("Waiting for client connection...")
         print("Commands: connect, disconnect, status")
         print("Press Ctrl+C to stop server")
@@ -743,6 +745,7 @@ class MW75WebSocketServer:
 
             # Start data timeout monitoring
             self.last_packet_time = None
+            self._data_timeout_reported = False
             self.data_timeout_task = asyncio.create_task(self._data_timeout_monitor())
             self.logger.debug("Data timeout monitoring task started")
 
@@ -856,6 +859,7 @@ class MW75WebSocketServer:
 
             # Start data timeout monitoring
             self.last_packet_time = None
+            self._data_timeout_reported = False
             self.data_timeout_task = asyncio.create_task(self._data_timeout_monitor())
             self.logger.debug("Data timeout monitoring task started")
 
@@ -932,7 +936,7 @@ class MW75WebSocketServer:
                 # Yield to asyncio event loop
                 await asyncio.sleep(0)
 
-        if rfcomm_manager.stream_error:
+        if rfcomm_manager.stream_error and not self._data_timeout_reported:
             await self._report_stream_error(
                 rfcomm_manager.stream_error, stalled=rfcomm_manager.stream_stalled
             )
@@ -1172,23 +1176,17 @@ class MW75WebSocketServer:
 
                     # Check for timeout
                     if time_since_last_packet > DATA_PACKET_TIMEOUT:
+                        rfcomm_manager = self.device.rfcomm_manager if self.device else None
+                        if rfcomm_manager is not None and rfcomm_manager.stream_error:
+                            # The data channel detected it first and the connection
+                            # task reports it
+                            return
+
                         self.logger.warning(
                             f"Data timeout detected: {time_since_last_packet:.1f}s since last packet "
                             f"(threshold: {DATA_PACKET_TIMEOUT}s)"
                         )
-
-                        # Also check RFCOMM state as secondary signal
-                        rfcomm_still_connected = (
-                            self.device
-                            and self.device.rfcomm_manager
-                            and self.device.rfcomm_manager.connected
-                        )
-
-                        self.logger.info(
-                            f"Device appears disconnected (RFCOMM state: {rfcomm_still_connected})"
-                        )
-
-                        # Notify clients of timeout
+                        self._data_timeout_reported = True
                         await self._broadcast_message(
                             msg_type="error",
                             data={
@@ -1198,8 +1196,10 @@ class MW75WebSocketServer:
                             },
                         )
 
-                        # Trigger disconnect and cleanup
-                        await self._handle_data_timeout()
+                        # End the streaming loop. The connection task owns the cleanup
+                        # (BLE disable commands) and auto-reconnect, so this task never
+                        # runs them and can be canceled at any point.
+                        self._stop_streaming()
                         return
 
         except asyncio.CancelledError:
@@ -1207,63 +1207,12 @@ class MW75WebSocketServer:
         except Exception as e:
             self.logger.error(f"Error in data timeout monitor: {e}")
 
-    async def _handle_data_timeout(self) -> None:
-        """
-        Handle data stream timeout (device likely powered off)
-
-        Performs cleanup and triggers auto-reconnect if enabled.
-        """
-        if self.device_state not in [DeviceState.CONNECTED, DeviceState.CONNECTING]:
-            return
-
-        try:
-            self.logger.info("Handling data timeout - initiating cleanup")
-            self.device_state = DeviceState.DISCONNECTING
-
-            await self._send_status(
-                state=DeviceState.DISCONNECTING.value,
-                message="Device connection lost (data timeout detected)",
-            )
-
-            # Stop RFCOMM streaming loop
-            if self.device and self.device.rfcomm_manager:
-                self.device.rfcomm_manager.stop()
-                await asyncio.sleep(0.1)
-
-            # Clean up device resources
-            if self.device:
-                try:
-                    await self.device.cleanup()
-                except Exception as cleanup_error:
-                    self.logger.error(f"Error during timeout cleanup: {cleanup_error}")
-                finally:
-                    self.device = None
-                    self.packet_processor = None
-                    self.device_address = None
-                    self.last_packet_time = None
-
-            self.device_state = DeviceState.DISCONNECTED
-            await self._send_status(
-                state=DeviceState.DISCONNECTED.value,
-                message="Device disconnected due to data timeout",
-            )
-
-            # Trigger auto-reconnect if enabled
-            if self.auto_reconnect_enabled:
-                self.logger.info("Auto-reconnect enabled - starting reconnect loop")
-                await self._start_reconnect_loop()
-
-        except Exception as e:
-            self.logger.error(f"Error handling data timeout: {e}")
-            self.device_state = DeviceState.ERROR
-            await self._broadcast_message(
-                msg_type="error",
-                data={
-                    "message": f"Error during timeout handling: {e}",
-                    "code": "TIMEOUT_HANDLER_ERROR",
-                    "timestamp": time.time(),
-                },
-            )
+    def _stop_streaming(self) -> None:
+        """Ask the streaming loop of the connected (or mock) device to end"""
+        if self.mock_rfcomm_manager:
+            self.mock_rfcomm_manager.stop()
+        elif self.device and self.device.rfcomm_manager:
+            self.device.rfcomm_manager.stop()
 
     async def _send_to_client(
         self,
