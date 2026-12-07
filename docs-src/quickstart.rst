@@ -115,9 +115,14 @@ page is self-contained, with no scripts, fonts or images from the internet, so i
 works offline. It connects back over a WebSocket on the same port (path ``/ws``)
 and shows:
 
-- live EEG traces
+- live EEG traces that scroll smoothly, a little behind the newest data
+- display filters: a 0.5-45 Hz band-pass by default (also 1-30 Hz, a 0.5 Hz
+  high-pass, DC removed or raw) and a mains filter for 50 and 60 Hz hum and its
+  harmonics. They change only what the page shows; the CSV, LSL and WebSocket
+  outputs are never filtered
 - per-channel status, including electrodes without skin contact (lead-off)
-- packet rate and dropped packets
+- packet rate, dropped packets and packet loss; short gaps in the traces are
+  bridged and drawn faded, longer ones shaded
 - battery level and headset state
 - the streamer's log
 

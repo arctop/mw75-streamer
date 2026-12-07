@@ -34,6 +34,7 @@
   --bg:#f3f4f7;--panel:#fff;--panel2:#f8f9fb;--line:rgba(16,22,44,.1);--line2:rgba(16,22,44,.19);--text:#151925;--muted:#596074;
   --accent:#5a4fcf;--on-accent:#fff;--grad:linear-gradient(120deg,#667eea,#764ba2);--shadow:0 1px 2px rgba(16,22,44,.05);
   --plot:#fff;--grid:rgba(16,22,44,.065);--grid2:rgba(16,22,44,.14);--trace:#262c5c;--cursor:rgba(90,79,207,.6);--band:rgba(102,126,234,.075);
+  --lane:rgba(16,22,44,.022);--gap:rgba(242,166,0,.11);
   --good:#0aac23;--warn:#f2a600;--bad:#dc3c3d;--off:#a3a8b5;--warn-t:#8a5700;--bad-t:#b42526;
   --c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -41,6 +42,7 @@
   --bg:#0a0c11;--panel:#11141b;--panel2:#161a23;--line:rgba(255,255,255,.075);--line2:rgba(255,255,255,.16);--text:#e6e8ef;--muted:#9aa0b1;
   --accent:#a59cff;--on-accent:#14122a;--shadow:none;
   --plot:#0d1016;--grid:rgba(255,255,255,.05);--grid2:rgba(255,255,255,.11);--trace:#c9ccff;--cursor:rgba(165,156,255,.65);--band:rgba(165,156,255,.065);
+  --lane:rgba(255,255,255,.018);--gap:rgba(251,179,21,.085);
   --good:#2fbf45;--warn:#fbb315;--bad:#eb6263;--off:#5f6577;--warn-t:#fbb315;--bad-t:#f08384;
   --c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23}
 *,*::before,*::after{box-sizing:border-box}
@@ -128,6 +130,9 @@ dd{max-width:260px;font-weight:600}
 .tab:focus-visible{border-radius:10px;outline-offset:-4px}
 .viz-act{display:flex;align-items:center;gap:8px;margin-left:auto;padding:8px 0}
 .live{margin-right:4px;font-weight:600}
+.loss{margin-left:auto;font-size:12.5px;font-weight:600;color:var(--muted);cursor:help}
+.loss[data-tone=warn]{color:var(--warn-t)}
+.loss[data-tone=bad]{color:var(--bad-t)}
 .chips,.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line)}
 .toolbar{gap:8px 20px;padding:9px 14px;background:var(--panel2)}
 .plot{position:relative;background:var(--plot)}
@@ -243,8 +248,9 @@ canvas{display:block;width:100%;height:240px;touch-action:pan-y}
         <label class="field">Window <select id="win"></select></label>
         <label class="field">Scale per lane <select id="scale"></select></label>
         <label class="field">Lane height <select id="lane"><option value="compact">Compact</option><option value="normal">Normal</option><option value="tall">Tall</option></select></label>
-        <label class="field"><input type="checkbox" id="dc"> Remove DC</label>
-        <span class="hint">Hover the traces to read values</span>
+        <label class="field" title="Filters this view only. CSV, LSL and WebSocket outputs are never filtered.">Filter <select id="filter"></select></label>
+        <label class="field" title="Removes power-line hum and its harmonics from this view">Mains <select id="notch"></select></label>
+        <span class="loss state" id="loss-w" data-tone="off" title="Packets that never reached the streamer (gaps in the packet counter). Gaps up to 50 ms are bridged and drawn faded; longer ones are shaded."><span class="dot" aria-hidden="true"></span><span id="loss">—</span></span>
       </div>
       <div class="plot" id="sig-wrap"><canvas id="sig-cv" role="img" aria-label="EEG traces"></canvas><div class="plot-msg" id="sig-msg"></div></div>
     </div>
@@ -305,24 +311,41 @@ function counterGap(last, cur) {
   return cur === expected ? 0 : (cur - expected + 256) % 256;
 }
 
-/** Ring of float rows indexed by absolute sample number; NaN marks a gap. */
+/**
+ * Ring of float rows indexed by absolute sample number; NaN marks a gap. miss[] marks
+ * samples of packets that never arrived; flag[row][] marks values the display filter
+ * filled in across a short gap.
+ */
 class SampleRing {
-  constructor(rows, cap) { Object.assign(this, { rows, cap, head: 0, data: Array.from({ length: rows }, () => new Float32Array(cap).fill(NaN)) }); }
+  constructor(rows, cap) {
+    Object.assign(this, { rows, cap, head: 0, data: Array.from({ length: rows }, () => new Float32Array(cap).fill(NaN)),
+      flag: Array.from({ length: rows }, () => new Uint8Array(cap)), miss: new Uint8Array(cap) });
+  }
   get size() { return Math.min(this.head, this.cap); }
   push(values) {
     const j = this.head++ % this.cap;
-    for (let r = 0; r < this.rows; r++) this.data[r][j] = values[r];
+    for (let r = 0; r < this.rows; r++) { this.data[r][j] = values[r]; this.flag[r][j] = 0; }
+    this.miss[j] = 0;
   }
   pushGap(n) {
     for (let k = Math.min(n, this.cap); k > 0; k--) {
       const j = this.head++ % this.cap;
-      for (let r = 0; r < this.rows; r++) this.data[r][j] = NaN;
+      for (let r = 0; r < this.rows; r++) { this.data[r][j] = NaN; this.flag[r][j] = 0; }
+      this.miss[j] = 1;
     }
   }
+  /** Store value v at sample i of a row, if the ring still holds sample i. */
+  put(row, i, v, flag) {
+    if (i < this.head - this.size || i >= this.head) return;
+    const j = i % this.cap;
+    this.data[row][j] = v;
+    this.flag[row][j] = flag ? 1 : 0;
+  }
   at(row, i) { return this.data[row][i % this.cap]; }
-  clear() { this.head = 0; for (const d of this.data) d.fill(NaN); }
+  clear() { this.head = 0; for (const d of this.data) d.fill(NaN); for (const f of this.flag) f.fill(0); this.miss.fill(0); }
   clone() {
-    return Object.assign(Object.create(SampleRing.prototype), { rows: this.rows, cap: this.cap, head: this.head, data: this.data.map((d) => d.slice()) });
+    return Object.assign(Object.create(SampleRing.prototype), { rows: this.rows, cap: this.cap, head: this.head,
+      data: this.data.map((d) => d.slice()), flag: this.flag.map((f) => f.slice()), miss: this.miss.slice() });
   }
   /** Mean, RMS about the mean, min and max of a row's last n samples, skipping gaps. */
   stats(row, n, out = {}) {
@@ -415,6 +438,168 @@ function niceScale(peak) {
   return peak > 0 ? STEPS.find((s) => s >= peak) || STEPS[STEPS.length - 1] : 100;
 }
 
+// --- display filters (the signal view only; the streamer's outputs are never filtered) ---
+// Presets: [high-pass, low-pass] corner in Hz, 0 for none. 'dc' subtracts the window mean
+// when drawing instead.
+const FILTERS = { bp45: [0.5, 45], bp30: [1, 30], hp: [0.5, 0], dc: [0, 0], raw: [0, 0] };
+const MAINS = { both: [50, 60], 60: [60], 50: [50], off: [] };
+const BRIDGE_MAX = 25; // gaps up to 25 samples (50 ms) are filled in and drawn faded
+const RESET_GAP = 250; // after a gap longer than 0.5 s the filters start over
+
+/** Biquad section [b0, b1, b2, a1, a2] (a0 = 1), low-pass or high-pass (RBJ cookbook). */
+function biquad(type, fc, fs, q) {
+  const w = (2 * Math.PI * fc) / fs, cw = Math.cos(w), al = Math.sin(w) / (2 * q), a0 = 1 + al;
+  const b0 = (type === 'lp' ? 1 - cw : 1 + cw) / 2, b1 = type === 'lp' ? 1 - cw : -(1 + cw);
+  return [b0 / a0, b1 / a0, b0 / a0, (-2 * cw) / a0, (1 - al) / a0];
+}
+/** Butterworth filter of order 2 or 4 as biquad sections. */
+function butterworth(type, order, fc, fs) {
+  return (order === 4 ? [0.5411961001461971, 1.3065629648763764] : [Math.SQRT1_2]).map((q) => biquad(type, fc, fs, q));
+}
+function secStep(q, x) { // transposed direct form II
+  const c = q.c, y = c[0] * x + q.s1;
+  q.s1 = c[1] * x - c[3] * y + q.s2;
+  q.s2 = c[2] * x - c[4] * y;
+  return y;
+}
+function secSettle(q, x) { // the steady state for a constant input x, so a restart has no transient
+  const c = q.c, y = ((c[0] + c[1] + c[2]) / (1 + c[3] + c[4])) * x;
+  q.s1 = y - c[0] * x;
+  q.s2 = c[2] * x - c[4] * y;
+  return y;
+}
+
+/**
+ * Display filter for one channel, fed one sample at a time with its absolute sample
+ * number: a high-pass, a mains canceller and a low-pass.
+ *
+ * The canceller is an LMS filter on sine and cosine references at each mains frequency
+ * and its harmonics below Nyquist. Their phase advances with the sample number, so it
+ * stays in phase across dropped packets. It also follows the hum's frequency as the
+ * headset's sample clock sees it (a clock a fraction of a percent off moves 60 Hz by
+ * a few tenths of a hertz): the fitted hum phasor turns at the frequency error, which
+ * corrects a common factor on all references.
+ *
+ * Gaps are filled in by linear interpolation to keep the filters running smoothly, and
+ * gaps up to BRIDGE_MAX samples are also passed to out(), flagged as bridged.
+ */
+class ChannelFilter {
+  constructor(fs, hpHz, lpHz, mainsHz, mu = 0.01) {
+    const sec = (c) => ({ c, s1: 0, s2: 0 });
+    this.hp = hpHz > 0 ? butterworth('hp', 2, hpHz, fs).map(sec) : [];
+    this.lp = lpHz > 0 ? butterworth('lp', 4, lpHz, fs).map(sec) : [];
+    this.fams = mainsHz.map((f0) => ({ f0, h: Math.floor((fs / 2 - 1) / f0) })); // fundamental and harmonics
+    const nref = this.fams.reduce((a, f) => a + f.h, 0);
+    this.w = new Float64Array(2 * nref);
+    this.rc = new Float64Array(nref);
+    this.rs = new Float64Array(nref);
+    // mu 0.01: about 0.4 s to lock on, a notch about 0.8 Hz wide. u: reference phase in
+    // seconds modulo 0.1 s (every mains frequency here is a multiple of 10 Hz); k: the
+    // reference frequencies' correction factor.
+    Object.assign(this, { fs, mu, dcRate: 2 / fs, n: null, raw: 0, mid: 0, dc: 0, u: 0, un: null, k: 1, trackN: null, trackA: 0, trackJ: -1 });
+  }
+  stage(sections, x, settle) {
+    for (const q of sections) x = settle ? secSettle(q, x) : secStep(q, x);
+    return x;
+  }
+  /** Reference phase at sample n (u is the phase at sample un). */
+  phaseAt(n) { return this.un === null ? 0 : (this.u + (this.k * (n - this.un)) / this.fs) % 0.1; }
+  /** Set the references for phase u and return the hum the weights predict there. */
+  hum(u) {
+    const w = this.w, rc = this.rc, rs = this.rs;
+    for (let j = 0, f = 0; f < this.fams.length; f++) { // harmonics by complex powers of the fundamental
+      const a = 2 * Math.PI * this.fams[f].f0 * u, c1 = Math.cos(a), s1 = Math.sin(a);
+      for (let h = 0, c = c1, s = s1; h < this.fams[f].h; h++, j++) {
+        rc[j] = c; rs[j] = s;
+        const cn = c * c1 - s * s1;
+        s = s * c1 + c * s1; c = cn;
+      }
+    }
+    let est = 0;
+    for (let j = 0; j < rc.length; j++) est += w[2 * j] * rc[j] + w[2 * j + 1] * rs[j];
+    return est;
+  }
+  cancel(x, n, settle) {
+    const w = this.w, rc = this.rc, rs = this.rs, nr = rc.length;
+    if (!nr) return x;
+    this.u = this.phaseAt(n); this.un = n;
+    const est = this.hum(this.u);
+    // Learn from the input minus its slow mean, taken after the hum is removed (a mean of the
+    // input itself would ripple with the hum, and that ripple would be left behind).
+    this.dc = settle ? x - est : this.dc + this.dcRate * (x - est - this.dc);
+    const e = (x - this.dc - est) * this.mu;
+    for (let j = 0; j < nr; j++) { w[2 * j] += e * rc[j]; w[2 * j + 1] += e * rs[j]; }
+    this.track(n);
+    return x - est;
+  }
+  /** Every 0.1 s: correct k from how far the strongest fundamental's phasor turned. */
+  track(n) {
+    if (this.trackN !== null && n - this.trackN < this.fs / 10) return;
+    let best = -1, f0 = 0, amp = 3; // ignore hum below 3 µV
+    for (let j = 0, f = 0; f < this.fams.length; j += this.fams[f].h, f++) {
+      const a = Math.hypot(this.w[2 * j], this.w[2 * j + 1]);
+      if (a > amp) { amp = a; best = j; f0 = this.fams[f].f0; }
+    }
+    const ang = best < 0 ? 0 : Math.atan2(-this.w[2 * best + 1], this.w[2 * best]);
+    if (best >= 0 && best === this.trackJ && this.trackN !== null) {
+      let d = ang - this.trackA;
+      d -= 2 * Math.PI * Math.round(d / (2 * Math.PI));
+      const err = (d * this.fs) / (2 * Math.PI * (n - this.trackN)); // Hz, as the sample clock sees it
+      this.k = Math.min(1.03, Math.max(0.97, this.k + (0.25 * err) / f0));
+    }
+    Object.assign(this, { trackN: n, trackA: ang, trackJ: best });
+  }
+  /** Feed sample n (NaN when missing); out(i, y, bridged) receives each filtered sample. */
+  push(n, v, out) {
+    if (v !== v) return; // missing: filled in when the next value arrives
+    const m = this.n === null ? Infinity : n - this.n - 1; // samples missing before this one
+    if (m < 0) return;
+    const settle = m > RESET_GAP;
+    if (!settle && m > 0) {
+      // Fill the gap for the high-pass with a straight line plus the hum learned so far,
+      // so a gap does not look like a step to it.
+      const nr = this.rc.length, a = this.raw - (nr ? this.hum(this.phaseAt(this.n)) : 0), b = v - (nr ? this.hum(this.phaseAt(n)) : 0);
+      for (let k = 1; k <= m; k++) {
+        this.stage(this.hp, a + ((b - a) * k) / (m + 1) + (nr ? this.hum(this.phaseAt(this.n + k)) : 0), false);
+      }
+    }
+    const y = this.cancel(this.stage(this.hp, v, settle), n, settle);
+    if (!settle) {
+      for (let k = 1; k <= m; k++) {
+        const z = this.stage(this.lp, this.mid + ((y - this.mid) * k) / (m + 1), false);
+        if (m <= BRIDGE_MAX) out(this.n + k, z, true);
+      }
+    }
+    out(n, this.stage(this.lp, y, settle), false);
+    Object.assign(this, { n, raw: v, mid: y });
+  }
+}
+
+/**
+ * Advance p.x, the fractional sample number drawn at the right edge of the signal view,
+ * by dt seconds. It moves at the sample rate, sped up or slowed down by up to 10% to
+ * stay p.lat samples behind the newest one, so data that arrives in bursts still scrolls
+ * evenly. p.lat grows when the data runs out while the stream is alive (fresh) and
+ * shrinks after 30 s without that.
+ */
+function stepPlayout(p, head, dt, fs, fresh) {
+  if (!(head > 0)) { Object.assign(p, { x: 0, dry: false }); return p; }
+  const target = head - p.lat;
+  if (!(p.x > 0) || Math.abs(target - p.x) > fs / 2) { p.x = Math.max(0, target); p.calm = 0; return p; } // start, or after a pause
+  let x = p.x + dt * fs * (1 + Math.max(-0.1, Math.min(0.1, (target - p.x) / fs)));
+  if (x >= head) {
+    x = head;
+    if (!p.dry && fresh) p.lat = Math.min(0.6 * fs, p.lat + 0.05 * fs);
+    p.dry = true; p.calm = 0;
+  } else {
+    p.dry = false;
+    if ((p.calm += dt) > 30) { p.calm = 0; p.lat = Math.max(0.08 * fs, p.lat * 0.95); }
+  }
+  p.x = Math.max(p.x, x); // never scroll backwards
+  return p;
+}
+const newPlayout = (fs) => ({ x: 0, lat: 0.15 * fs, calm: 0, dry: false });
+
 /** JSON.parse that also accepts Python's bare NaN/Infinity tokens. */
 function parseFrame(text) {
   if (typeof text !== 'string' || !text) return undefined;
@@ -472,7 +657,8 @@ function levelRank(level) {
 }
 
 return { FS, LEADOFF_UV, OK, LEADOFF, MISSING, valueState, counterGap, SampleRing, makeFFT, makePSD, peakFrequency,
-  niceScale, parseFrame, classify, resolveWsUrl, backoffDelay, uuid, splitLogMessage, levelRank };
+  niceScale, parseFrame, classify, resolveWsUrl, backoffDelay, uuid, splitLogMessage, levelRank,
+  FILTERS, MAINS, BRIDGE_MAX, butterworth, ChannelFilter, stepPlayout, newPlayout };
 })();
 </script>
 <script type="module">
@@ -486,6 +672,8 @@ const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 const MINUS = '−', STORE = 'mw75.dashboard.v1', LOG_MAX = 500;
 const WINDOWS = [2, 5, 10, 20], SCALES = ['25', '50', '100', '200', '500', '1000', '2000', 'auto'];
 const LANE_H = { compact: 46, normal: 68, tall: 104 }, GUT = 96, PAD_R = 10, PAD_T = 4, AXIS_H = 22;
+const FILTER_NAMES = { bp45: '0.5–45 Hz', bp30: '1–30 Hz', hp: 'High-pass 0.5 Hz', dc: 'None, DC removed', raw: 'None (raw)' };
+const MAINS_NAMES = { both: '50 and 60 Hz', 60: '60 Hz', 50: '50 Hz', off: 'Off' };
 const SPEC_N = 1024, DF = FS / SPEC_N, F_LO = 1, F_HI = 60;
 const K_LO = Math.floor(F_LO / DF), K_HI = Math.ceil(F_HI / DF); // drawn bins, clipped to 1-60 Hz
 const K_A = Math.ceil(F_LO / DF), K_B = Math.floor(F_HI / DF); // analyzed bins
@@ -538,7 +726,8 @@ function loadSettings() {
     windowSec: pick(s.windowSec, WINDOWS, 5),
     scale: pick(s.scale, SCALES, '100'),
     lane: pick(s.lane, Object.keys(LANE_H), 'normal'),
-    removeDC: bool(s.removeDC, true),
+    filter: pick(s.filter, Object.keys(C.FILTERS), 'bp45'),
+    notch: pick(s.notch, Object.keys(C.MAINS), 'both'),
     visible: Array.isArray(s.visible) && s.visible.length === NCH ? s.visible.map((v) => v !== false) : Array(NCH).fill(true),
     tab: pick(s.tab, ['signals', 'spectrum'], 'signals'),
     logMin: pick(s.logMin, [0, 1, 2, 3], 0),
@@ -550,13 +739,38 @@ const S = loadSettings();
 function save() { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (_) { /* storage unavailable */ } }
 
 // --- state ---
-const ring = new C.SampleRing(ROWS, CAP); // 12 channels + REF + DRL, 20 s
+const ring = new C.SampleRing(ROWS, CAP); // 12 channels + REF + DRL, 20 s, as received
+const disp = new C.SampleRing(NCH, CAP); // the 12 channels through the display filter
+const BLANK = new Float32Array(NCH).fill(NaN);
+let filters = [];
+const filterOut = Array.from({ length: NCH }, (_, ch) => (i, v, bridged) => disp.put(ch, i, v, bridged));
+const play = C.newPlayout(FS); // smooth scrolling: the sample shown at the right edge
 const sample = new Float32Array(ROWS), latest = new Float64Array(ROWS).fill(NaN), rms = new Float64Array(ROWS).fill(NaN);
+const laneRms = new Float64Array(NCH).fill(NaN);
 const lstate = new Uint8Array(ROWS).fill(C.MISSING), scratch = {};
 const blankDev = () => ({ state: null, name: null, address: null, battery: null, version: null, mock: null, message: null });
 const blankCtl = () => ({ has: null, other: false, clients: null, pending: null, pendingAt: 0 });
 const st = { link: 'idle', mode: null, packets: 0, dropped: 0, lastCounter: null, lastAt: 0, firstBareAt: 0, server: null, rate: [], dev: blankDev(), ctl: blankCtl(), bad: 0 };
-let visList = [], snap = null, paused = false, dataDirty = false, sigDirty = true, specDirty = true, specDraw = false;
+let visList = [], snap = null, paused = false, sigDirty = true, specDirty = true, specDraw = false;
+
+/** New display filters for the current settings; with replay, refilter what the raw ring holds. */
+function resetFilters(replay) {
+  const [hp, lp] = C.FILTERS[S.filter], mains = C.MAINS[S.notch];
+  const make = () => Array.from({ length: NCH }, () => new C.ChannelFilter(FS, hp, lp, mains));
+  filters = make();
+  if (!replay) return;
+  refilter(ring, disp, filters);
+  if (snap) refilter(snap.raw, snap.disp, make());
+}
+function refilter(raw, out, fl) {
+  out.clear();
+  out.head = raw.head - raw.size;
+  const put = Array.from({ length: NCH }, (_, ch) => (i, v, b) => out.put(ch, i, v, b));
+  for (let n = out.head; n < raw.head; n++) {
+    out.push(BLANK);
+    for (let ch = 0; ch < NCH; ch++) fl[ch].push(n, raw.at(ch, n), put[ch]);
+  }
+}
 
 // --- logs and toasts (queued here, written by the 4 Hz render) ---
 const logQ = [], toastQ = [];
@@ -637,7 +851,8 @@ function onOpen() {
   attempt = 0; failLogged = false;
   Object.assign(st, { mode: null, packets: 0, dropped: 0, lastCounter: null, lastAt: 0, firstBareAt: 0, server: null, rate: [], dev: blankDev(), ctl: blankCtl(), bad: 0 });
   lstate.fill(C.MISSING); latest.fill(NaN);
-  if (ring.head) ring.pushGap(FS / 10); // a short visual break between sessions
+  if (ring.head) { ring.pushGap(FS / 10); disp.pushGap(FS / 10); } // a short visual break between sessions
+  resetFilters(false); // the new session's samples are not in phase with the old ones
   setLink('open');
   note(`Connected to ${curUrl}`);
 }
@@ -736,7 +951,7 @@ function onEeg(d) {
   if (Number.isInteger(c) && c >= 0 && c < 256) {
     if (st.lastCounter !== null) {
       const gap = C.counterGap(st.lastCounter, c);
-      if (gap) { st.dropped += gap; ring.pushGap(gap); } // keeps sample positions honest
+      if (gap) { st.dropped += gap; ring.pushGap(gap); disp.pushGap(gap); } // keeps sample positions honest
     }
     st.lastCounter = c;
   }
@@ -744,10 +959,12 @@ function onEeg(d) {
   for (let i = 0; i < NCH; i++) sample[i] = take(i, ch ? (arr ? ch[i] : ch[KEYS[i]]) : undefined);
   sample[NCH] = take(NCH, d.ref);
   sample[NCH + 1] = take(NCH + 1, d.drl);
+  const n = ring.head;
   ring.push(sample);
+  disp.push(BLANK);
+  for (let i = 0; i < NCH; i++) filters[i].push(n, sample[i], filterOut[i]);
   st.packets++;
   st.lastAt = performance.now();
-  dataDirty = true;
 }
 
 // --- 4 Hz render ---
@@ -759,7 +976,18 @@ function tick() {
   while (r.length > 2 && r[1][1] === r[0][1]) r.shift(); // start the window when data starts
   if (st.ctl.pending && now - st.ctl.pendingAt > 5000) st.ctl.pending = null;
   for (let i = 0; i < ROWS; i++) { const s = ring.stats(i, FS, scratch); rms[i] = s.n >= 10 ? s.rms : NaN; }
-  renderLink(); renderStats(now); renderTiles(); renderDevice(); renderCtl(); renderLive(now); flushLogs(); flushToasts();
+  for (let i = 0; i < NCH; i++) { const s = disp.stats(i, FS, scratch); laneRms[i] = s.n >= 10 ? s.rms : NaN; }
+  renderLink(); renderStats(now); renderTiles(); renderDevice(); renderCtl(); renderLive(now); renderLoss(); flushLogs(); flushToasts();
+}
+/** Share of packets missing over the signal window, from the counter gaps. */
+function renderLoss() {
+  const src = paused ? snap.raw : ring, n = Math.min(src.size, S.windowSec * FS);
+  if (n < FS / 2) { setText(el.loss, 'Packet loss —'); setTone(el.lossW, 'off'); return; }
+  let miss = 0;
+  for (let i = src.head - n; i < src.head; i++) miss += src.miss[i % src.cap];
+  const pct = (100 * miss) / n;
+  setText(el.loss, pct ? `Packet loss ${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%` : 'No packet loss');
+  setTone(el.lossW, pct >= 5 ? 'bad' : pct >= 0.5 ? 'warn' : 'ok');
 }
 function setLink(s) { st.link = s; renderLink(); renderCtl(); }
 function renderLink() {
@@ -840,7 +1068,7 @@ function renderLive(now) {
   setTone(el.liveW, tone);
   const idleCtl = st.mode === 'C' && DEV[st.dev.state] && DEV[st.dev.state][1] !== 'ok';
   setText(el.sigMsg, !visList.length ? 'No channels selected. Use the channel buttons above.'
-    : (paused ? snap : ring).head ? '' : st.link !== 'open' ? OFFLINE : idleCtl ? 'Headset not streaming. Use Connect headset above.' : 'Waiting for EEG data…');
+    : (paused ? snap.raw : ring).head ? '' : st.link !== 'open' ? OFFLINE : idleCtl ? 'Headset not streaming. Use Connect headset above.' : 'Waiting for EEG data…');
   setText(el.specMsg, specMsg);
 }
 
@@ -881,6 +1109,8 @@ function buildStatic() {
   }
   for (const w of WINDOWS) el.win.append(new Option(`${w} s`, String(w)));
   for (const s of SCALES) el.scale.append(new Option(s === 'auto' ? 'Auto' : `±${s} µV`, s));
+  for (const k of Object.keys(C.FILTERS)) el.filter.append(new Option(FILTER_NAMES[k], k));
+  for (const k of Object.keys(C.MAINS)) el.notch.append(new Option(MAINS_NAMES[k], k));
 }
 function onVisChange() {
   visList = [];
@@ -899,7 +1129,7 @@ function onVisChange() {
     return { ch, cells };
   });
   const n = visList.length, chs = `${n} channel${n === 1 ? '' : 's'}`;
-  el.sigCv.setAttribute('aria-label', `EEG traces for ${chs} over the last ${S.windowSec} seconds, ${S.scale === 'auto' ? 'automatic scale' : `±${S.scale} µV per lane`}. Live values are listed in the Channels section.`);
+  el.sigCv.setAttribute('aria-label', `EEG traces for ${chs} over the last ${S.windowSec} seconds, ${S.scale === 'auto' ? 'automatic scale' : `±${S.scale} µV per lane`}, filter ${FILTER_NAMES[S.filter]}, mains filter ${MAINS_NAMES[S.notch]}. Live values are listed in the Channels section.`);
   el.specCv.setAttribute('aria-label', `Power spectrum from 1 to 60 Hz for ${chs}. Band power values are in the table below.`);
   save();
   sigDirty = specDirty = true;
@@ -916,8 +1146,8 @@ function renderBands() {
 const P = { ch: [] };
 function readPalette() {
   const cs = getComputedStyle(document.documentElement), g = (n) => cs.getPropertyValue(`--${n}`).trim();
-  for (const k of ['text', 'muted', 'grid', 'grid2', 'trace', 'cursor', 'band', 'panel']) P[k] = g(k);
-  P.warn = g('warn-t');
+  for (const k of ['text', 'muted', 'grid', 'grid2', 'trace', 'cursor', 'band', 'panel', 'lane', 'gap']) P[k] = g(k);
+  P.warn = g('warn-t'); P.clip = g('bad');
   P.ch = [1, 2, 3, 4, 5, 6].map((i) => g(`c${i}`));
 }
 function fit(cv, ctx, w, hgt) {
@@ -961,30 +1191,91 @@ function laneScale(ch, s, off, now) {
   } else shrinkAt[ch] = 0;
   return autoS[ch];
 }
-// One lane: a min/max envelope per device-pixel column, or a polyline when samples are sparse.
-function trace(ctx, src, ch, start, end, Wn, x0, pw, mid, k, off, dpr) {
-  const d = src.data[ch], cap = src.cap, first = Math.max(start, end - src.size), cols = Math.max(1, Math.floor(pw * dpr)), spc = Wn / cols, dx = pw / cols;
-  let pen = false;
-  ctx.beginPath();
-  for (let c = Math.max(0, Math.floor((first - start) / spc)); c < cols; c++) {
-    const a = Math.max(first, start + Math.floor(c * spc)), b = Math.min(end, start + Math.floor((c + 1) * spc));
-    if (a >= b) continue; // no sample in this column
-    let mn = Infinity, mx = -Infinity;
-    for (let i = a; i < b; i++) { const v = d[i % cap]; if (v < mn) mn = v; if (v > mx) mx = v; } // NaN never compares true
-    if (mn === Infinity) { pen = false; continue; } // gap
-    const x = x0 + (c + 0.5) * dx, y1 = mid - (mx - off) * k, y2 = mid - (mn - off) * k;
-    if (pen) ctx.lineTo(x, y1); else { ctx.moveTo(x, y1); pen = true; }
-    if (y2 - y1 > 0.25) ctx.lineTo(x, y2);
+/**
+ * One lane. Samples are binned per device pixel, with bins aligned to sample numbers so
+ * the trace does not shimmer while it scrolls: a polyline at about one sample per pixel,
+ * a min/max envelope when there are more. Stretches the filter bridged across a short
+ * gap are drawn faded; values beyond the lane are held at its edge and marked.
+ * Returns true when the whole trace is beyond the lane.
+ */
+function trace(ctx, src, ch, start, end, x0, pxs, top, laneH, k, off, dpr, color, lw) {
+  const d = src.data[ch], fl = src.flag[ch], cap = src.cap;
+  const lo = Math.max(src.head - src.size, Math.floor(start)), hi = Math.min(src.head, Math.ceil(end) + 1);
+  if (hi <= lo) return false;
+  let bins = 0, outside = 0;
+  const mid = top + laneH / 2, yLo = top + 2, yHi = top + laneH - 2, B = Math.max(1, Math.floor(1 / (pxs * dpr)));
+  const solid = new Path2D(), faded = new Path2D(), over = [], under = [];
+  let px = NaN, py = 0, pb = false, sx = NaN, sy = 0, fx = NaN, fy = 0; // previous bin (faded?); where each path's pen is
+  const Y = (v, x) => {
+    const y = mid - (v - off) * k;
+    if (y < yLo) { over.push(x); return yLo; }
+    if (y > yHi) { under.push(x); return yHi; }
+    return y;
+  };
+  const to = (fade, xa, ya, xb, yb) => {
+    if (fade) { if (fx !== xa || fy !== ya) faded.moveTo(xa, ya); faded.lineTo(xb, yb); fx = xb; fy = yb; }
+    else { if (sx !== xa || sy !== ya) solid.moveTo(xa, ya); solid.lineTo(xb, yb); sx = xb; sy = yb; }
+  };
+  for (let b = Math.floor(lo / B) * B; b < hi; b += B) {
+    let mn = Infinity, mx = -Infinity, br = 1;
+    for (let i = Math.max(b, lo), e = Math.min(b + B, hi); i < e; i++) {
+      const j = i % cap, v = d[j];
+      if (v !== v) continue; // NaN: gap or lead-off
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+      if (!fl[j]) br = 0;
+    }
+    if (mn === Infinity) { px = NaN; continue; }
+    const x = x0 + (b + (B - 1) / 2 - start) * pxs, y1 = Y(mx, x), y2 = mx > mn ? Y(mn, x) : y1;
+    const fade = !!br || y1 === yLo || y2 === yHi; // bridged, or beyond the lane
+    if (px === px) to(fade || pb, px, py, x, y1); // from the previous bin, faded if either end is
+    if (y2 !== y1) to(fade, x, y1, x, y2); // this bin's range
+    px = x; py = y2; pb = fade;
+    bins++;
+    if (y2 === yLo || y1 === yHi) outside++; // the whole bin is above or below the lane
   }
-  ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.stroke(solid);
+  ctx.globalAlpha = 0.35; ctx.stroke(faded); ctx.globalAlpha = 1;
+  ctx.fillStyle = P.clip;
+  marks(ctx, over, top + 0.5);
+  marks(ctx, under, top + laneH - 2.5);
+  return bins > 0 && outside === bins;
+}
+/** Short bars along a lane edge where the trace runs beyond it (runs closer than 2 px merge). */
+function marks(ctx, xs, y) {
+  for (let i = 0; i < xs.length;) {
+    let j = i;
+    while (j + 1 < xs.length && xs[j + 1] - xs[j] <= 2) j++;
+    ctx.fillRect(xs[i] - 1, y, xs[j] - xs[i] + 2, 2);
+    i = j + 1;
+  }
+}
+/** Shade stretches where packets are missing and too long to bridge. */
+function gapBands(ctx, raw, start, end, x0, pw, pxs, y0, h) {
+  const lo = Math.max(raw.head - raw.size, Math.floor(start)), hi = Math.min(raw.head, Math.ceil(end));
+  ctx.fillStyle = P.gap;
+  for (let i = lo; i < hi; i++) {
+    if (!raw.miss[i % raw.cap]) continue;
+    let j = i;
+    while (j + 1 < hi && raw.miss[(j + 1) % raw.cap]) j++;
+    if (j - i + 1 > C.BRIDGE_MAX) {
+      const xa = Math.max(x0, x0 + (i - 0.5 - start) * pxs), xb = Math.min(x0 + pw, x0 + (j + 0.5 - start) * pxs);
+      if (xb > xa) ctx.fillRect(xa, y0, xb - xa, h);
+    }
+    i = j;
+  }
 }
 function drawSignals(now) {
   const w = sigW;
   if (w < 200) return;
-  const src = paused ? snap : ring, ctx = sigCtx, laneH = LANE_H[S.lane], n = visList.length, win = S.windowSec;
+  const src = paused ? snap.disp : disp, raw = paused ? snap.raw : ring, ctx = sigCtx, laneH = LANE_H[S.lane], n = visList.length, win = S.windowSec;
   const plotH = Math.max(n, 3) * laneH, hgt = PAD_T + plotH + AXIS_H, dpr = fit(el.sigCv, ctx, w, hgt);
-  const x0 = GUT, pw = w - GUT - PAD_R, yEnd = PAD_T + plotH, Wn = win * FS, end = src.head, start = end - Wn;
+  const x0 = GUT, pw = w - GUT - PAD_R, yEnd = PAD_T + plotH, Wn = win * FS, end = paused ? snap.x : play.x, start = end - Wn, pxs = pw / Wn;
   ctx.clearRect(0, 0, w, hgt);
+  ctx.fillStyle = P.lane; // alternate lanes shaded
+  for (let li = 1; li < n; li += 2) ctx.fillRect(0, PAD_T + li * laneH, w, laneH);
+  gapBands(ctx, raw, start, end, x0, pw, pxs, PAD_T, plotH);
   ctx.lineWidth = 1; ctx.strokeStyle = P.grid; ctx.beginPath();
   for (let s = 0, step = win <= 2 ? 0.5 : win <= 10 ? 1 : 2; s <= win + 1e-9; s += step) { // seconds grid and time axis
     const x = Math.round(x0 + pw - (s / win) * pw) + 0.5;
@@ -992,32 +1283,30 @@ function drawSignals(now) {
     label(ctx, s === 0 ? '0 s' : `${MINUS}${s} s`, x, yEnd + 6, P.muted, '11px', s === 0 ? 'right' : s > win - 1e-9 ? 'left' : 'center', 'top');
   }
   ctx.stroke();
+  const dc = S.filter === 'dc', lw = { compact: 1.1, normal: 1.3, tall: 1.5 }[S.lane];
   for (let li = 0; li < n; li++) {
     const ch = visList[li], top = PAD_T + li * laneH, mid = top + laneH / 2, ym = Math.round(mid) + 0.5;
-    const s = src.stats(ch, Wn, scratch), off = S.removeDC && s.n ? s.mean : 0, sc = laneScale(ch, s, off, now);
+    const s = src.stats(ch, Wn, scratch), off = dc && s.n ? s.mean : 0, sc = laneScale(ch, s, off, now);
     if (li < n - 1) { ctx.strokeStyle = P.grid2; ctx.beginPath(); line(ctx, 0, Math.round(top + laneH) - 0.5, w, Math.round(top + laneH) - 0.5); ctx.stroke(); }
     ctx.strokeStyle = P.grid; ctx.setLineDash([2, 4]); ctx.beginPath(); line(ctx, x0, ym, x0 + pw, ym); ctx.stroke(); ctx.setLineDash([]);
-    if (s.n) {
-      ctx.save(); ctx.beginPath(); ctx.rect(x0, top + 1, pw, laneH - 2); ctx.clip();
-      ctx.strokeStyle = P.trace; ctx.lineWidth = S.lane === 'tall' ? 1.25 : 1; ctx.lineJoin = 'round';
-      trace(ctx, src, ch, start, end, Wn, x0, pw, mid, (laneH / 2 - 3) / sc, off, dpr);
-      ctx.restore();
+    if (s.n && trace(ctx, src, ch, start, end, x0, pxs, top, laneH, (laneH / 2 - 3) / sc, off, dpr, P.ch[ch % 6], lw)) {
+      tag(ctx, `Off scale: mean ${fmtUv(s.mean)} µV. Choose a filter or Auto scale.`, x0 + pw / 2 - 150, mid - 8, false);
     }
     const ly = mid - (laneH >= 60 ? 8 : 6); // lane label: color key, name, RMS or lead-off
     keyLine(ctx, ch, 12, ly);
     label(ctx, NAMES[ch], 32, ly, P.text, '600 12px');
     if (lstate[ch] === C.LEADOFF) label(ctx, 'Lead-off', 12, ly + 15, P.warn, '11px');
-    else label(ctx, Number.isFinite(rms[ch]) ? `RMS ${fmtUv(rms[ch])} µV` : 'No data', 12, ly + 15, P.muted, '11px');
+    else label(ctx, Number.isFinite(laneRms[ch]) ? `RMS ${fmtUv(laneRms[ch])} µV` : 'No data', 12, ly + 15, P.muted, '11px');
     if (S.scale === 'auto') label(ctx, `±${fmtUv(sc).replace(/\.0$/, '')} µV`, x0 + pw - 4, top + 3, P.muted, '11px', 'right', 'top');
   }
   if (hoverSig && n && hoverSig.x >= x0 && hoverSig.x <= x0 + pw) { // cursor readout
-    const x = Math.round(hoverSig.x) + 0.5, i = Math.floor(start + ((hoverSig.x - x0) / pw) * Wn), right = hoverSig.x > x0 + pw - 110;
+    const x = Math.round(hoverSig.x) + 0.5, i = Math.round(start + (hoverSig.x - x0) / pxs), right = hoverSig.x > x0 + pw - 130;
     ctx.strokeStyle = P.cursor; ctx.lineWidth = 1; ctx.beginPath(); line(ctx, x, PAD_T, x, yEnd); ctx.stroke();
-    tag(ctx, `${signed((i - end + 1) / FS, 3)} s`, right ? x - 4 : x + 4, yEnd + 3, right);
-    if (i >= end - src.size && i < end) {
+    tag(ctx, `${signed((i - end) / FS, 3)} s`, right ? x - 4 : x + 4, yEnd + 3, right);
+    if (i >= src.head - src.size && i < src.head) {
       for (let li = 0; li < n; li++) {
-        const v = src.at(visList[li], i);
-        tag(ctx, v === v ? `${fmtUv(v)} µV` : 'gap', right ? x - 6 : x + 6, PAD_T + li * laneH + 3, right);
+        const ch = visList[li], v = src.at(ch, i), bridged = src.flag[ch][i % src.cap];
+        tag(ctx, v === v ? `${fmtUv(v)} µV${bridged ? ' · bridged' : ''}` : 'gap', right ? x - 6 : x + 6, PAD_T + li * laneH + 3, right);
       }
     }
   }
@@ -1030,7 +1319,7 @@ const specAvg = perCh(SPEC_N / 2 + 1), specDb = perCh(SPEC_N / 2 + 1), specBand 
 const specPeak = new Float64Array(NCH).fill(NaN), specHas = new Uint8Array(NCH), specOk = new Uint8Array(NCH);
 let specRange = null, specHead = -1, specMsg = '';
 function computeSpectrum() {
-  const src = paused ? snap : ring;
+  const src = paused ? snap.raw : ring;
   specOk.fill(0);
   if (!visList.length) { specMsg = 'No channels selected. Use the channel buttons above.'; return; }
   if (src.size < SPEC_N) {
@@ -1123,15 +1412,16 @@ function drawSpectrum() {
 }
 
 // --- animation loop ---
-let lastDraw = 0, lastSpec = 0;
+let lastFrame = 0, lastSpec = 0;
 function frame(t) {
   requestAnimationFrame(frame);
+  const dt = lastFrame ? Math.min(0.25, (t - lastFrame) / 1000) : 0;
+  lastFrame = t;
   if (document.hidden) return;
+  const x = play.x;
+  if (!paused) C.stepPlayout(play, ring.head, dt, FS, t - st.lastAt < 1000);
   if (S.tab === 'signals') {
-    if (sigDirty || (dataDirty && !paused && t - lastDraw >= 15)) {
-      sigDirty = dataDirty = false; lastDraw = t;
-      drawSignals(t);
-    }
+    if (sigDirty || play.x !== x) { sigDirty = false; drawSignals(t); } // every frame while the traces scroll
   } else if (specDirty || (!paused && ring.head !== specHead && t - lastSpec >= 500)) {
     specDirty = specDraw = false; lastSpec = t; specHead = ring.head;
     computeSpectrum(); renderBands(); drawSpectrum();
@@ -1139,8 +1429,9 @@ function frame(t) {
 }
 
 // --- controls ---
+const snapshot = () => ({ raw: ring.clone(), disp: disp.clone(), x: play.x });
 function setPaused(p) {
-  paused = p; snap = p ? ring.clone() : null; // freeze the display; the live ring keeps buffering
+  paused = p; snap = p ? snapshot() : null; // freeze the display; the live rings keep buffering
   el.pauseBtn.setAttribute('aria-pressed', String(p));
   el.pauseBtn.textContent = p ? 'Resume' : 'Pause';
   sigDirty = specDirty = true;
@@ -1171,7 +1462,8 @@ function command(type, data, text) {
 
 buildStatic();
 // Controls start from the validated settings, so the first draw matches them.
-el.win.value = String(S.windowSec); el.scale.value = S.scale; el.lane.value = S.lane; el.dc.checked = S.removeDC;
+el.win.value = String(S.windowSec); el.scale.value = S.scale; el.lane.value = S.lane; el.filter.value = S.filter; el.notch.value = S.notch;
+resetFilters(false);
 el.logFilter.value = el.logList.dataset.min = String(S.logMin); el.ctlLevel.value = S.ctlLevel; el.ctlAuto.checked = S.ctlAuto; el.wsUrl.value = curUrl;
 applyTheme();
 onVisChange();
@@ -1181,15 +1473,16 @@ const onChange = (e, fn) => e.addEventListener('change', () => { fn(); save(); }
 onChange(el.win, () => { S.windowSec = Number(el.win.value); onVisChange(); });
 onChange(el.scale, () => { S.scale = el.scale.value; autoS.fill(0); onVisChange(); });
 onChange(el.lane, () => { S.lane = el.lane.value; sigDirty = true; });
-onChange(el.dc, () => { S.removeDC = el.dc.checked; autoS.fill(0); sigDirty = true; });
+onChange(el.filter, () => { S.filter = el.filter.value; resetFilters(true); autoS.fill(0); onVisChange(); });
+onChange(el.notch, () => { S.notch = el.notch.value; resetFilters(true); autoS.fill(0); onVisChange(); });
 onChange(el.logFilter, () => { S.logMin = Number(el.logFilter.value); el.logList.dataset.min = el.logFilter.value; });
 onChange(el.ctlLevel, () => { S.ctlLevel = el.ctlLevel.value; });
 onChange(el.ctlAuto, () => { S.ctlAuto = el.ctlAuto.checked; });
 el.pauseBtn.addEventListener('click', () => setPaused(!paused));
 el.clearBtn.addEventListener('click', () => {
-  ring.clear();
-  if (paused) snap = ring.clone();
-  autoS.fill(0); specHas.fill(0); specOk.fill(0); specRange = null;
+  ring.clear(); disp.clear(); resetFilters(false); play.x = 0;
+  if (paused) snap = snapshot();
+  autoS.fill(0); specHas.fill(0); specOk.fill(0); specRange = null; laneRms.fill(NaN);
   sigDirty = specDirty = true;
 });
 el.logClear.addEventListener('click', () => { logQ.length = 0; el.logList.textContent = ''; setText(el.logCount, '0 entries'); });

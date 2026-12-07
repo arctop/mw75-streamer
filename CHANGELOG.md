@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Dashboard signal view: the traces scroll smoothly at the sample rate, a little behind the newest data, instead of jumping each time a burst of packets arrives. Each channel is drawn in its own color, alternate lanes are shaded, and values beyond the lane are held at its edge, faded and marked; a lane that is entirely off scale says so and gives its mean.
+- Dashboard display filters replace the Remove DC checkbox: a 0.5-45 Hz band-pass by default (also 1-30 Hz, a 0.5 Hz high-pass, DC removed, or raw), and a mains filter for 50 and 60 Hz hum and its harmonics that follows the hum's frequency as the headset's sample clock sees it and stays in phase across dropped packets. Changing a filter refilters the 20 s the page holds. The filters change only what the page shows; CSV, LSL and WebSocket outputs are not filtered.
+- Dashboard packet loss: gaps up to 50 ms are bridged and drawn faded, longer gaps are shaded, and the signal view shows the share of packets lost over its window.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added
