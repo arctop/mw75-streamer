@@ -756,6 +756,7 @@ function tick() {
   if (!st.mode && st.firstBareAt && now - st.firstBareAt > 1500) setMode('B');
   r.push([now, st.packets]);
   while (r.length > 2 && now - r[1][0] >= 5000) r.shift();
+  while (r.length > 2 && r[1][1] === r[0][1]) r.shift(); // start the window when data starts
   if (st.ctl.pending && now - st.ctl.pendingAt > 5000) st.ctl.pending = null;
   for (let i = 0; i < ROWS; i++) { const s = ring.stats(i, FS, scratch); rms[i] = s.n >= 10 ? s.rms : NaN; }
   renderLink(); renderStats(now); renderTiles(); renderDevice(); renderCtl(); renderLive(now); flushLogs(); flushToasts();
