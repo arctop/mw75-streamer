@@ -7,18 +7,22 @@ to avoid blocking the main RFCOMM streaming thread.
 
 This pattern is recommended when your callback processing takes more than ~1-2ms,
 which could otherwise cause dropped packets at the 500Hz data rate.
+
+Requires numpy. Run it with ``--mock`` to try it without a headset:
+
+    uv run --with numpy examples/threaded_processing.py --mock
 """
 
 import asyncio
 import queue
+import sys
 import threading
 import time
 from dataclasses import dataclass
 
 import numpy as np
 
-from mw75_streamer import EEGPacket
-from mw75_streamer.main import MW75Streamer
+from mw75_streamer import EEGPacket, MW75Streamer
 
 
 @dataclass
@@ -296,7 +300,10 @@ async def main():
             async_processor.eeg_callback(packet)
 
     # Create MW75 streamer
-    streamer = MW75Streamer(eeg_callback=combined_callback, verbose=True)
+    # Run with --mock to use synthetic data instead of a headset
+    streamer = MW75Streamer(
+        eeg_callback=combined_callback, verbose=True, use_mock="--mock" in sys.argv
+    )
 
     try:
         print(

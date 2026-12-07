@@ -9,6 +9,10 @@ The callback interface provides three types of callbacks:
 1. eeg_callback - Receives processed EEGPacket objects with µV data
 2. raw_data_callback - Receives raw bytes from the device
 3. other_event_callback - Receives non-EEG event packets
+
+Requires numpy. Run it with ``--mock`` to try it without a headset:
+
+    uv run --with numpy examples/callback_integration.py --mock
 """
 
 import asyncio
@@ -225,6 +229,8 @@ async def main():
         other_event_callback=event_logger.process_other_event,
         # Enable verbose logging
         verbose=True,
+        # Synthetic data instead of a headset: run with --mock
+        use_mock="--mock" in sys.argv,
     )
 
     try:

@@ -6,9 +6,14 @@ A minimal example showing how to use the MW75 streamer with custom callbacks
 for basic real-time EEG data processing.
 
 This is the simplest way to get started with custom EEG processing.
+
+Run it with ``--mock`` to try it without a headset:
+
+    uv run examples/simple_callback.py --mock
 """
 
 import asyncio
+import sys
 
 from mw75_streamer import EEGPacket, MW75Streamer
 
@@ -40,14 +45,19 @@ def process_eeg_data(packet: EEGPacket):
 
 async def main():
     """Simple main function"""
+    use_mock = "--mock" in sys.argv
     print("MW75 Simple Callback Example")
-    print("Make sure MW75 headphones are paired and on.")
+    if use_mock:
+        print("Using the mock device (synthetic data).")
+    else:
+        print("Make sure MW75 headphones are paired, powered on and worn.")
     print("Press Ctrl+C to stop.\n")
 
     # Create streamer with callback
     streamer = MW75Streamer(
         eeg_callback=process_eeg_data,  # Our custom function
         verbose=False,  # Set to True for more detailed logs
+        use_mock=use_mock,
     )
 
     try:

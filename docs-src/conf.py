@@ -1,177 +1,103 @@
-"""Sphinx configuration file for MW75 EEG Streamer documentation."""
+"""Sphinx configuration for the MW75 EEG Streamer documentation."""
 
-import os
 import sys
+import tomllib
+from pathlib import Path
 
-# Add the project root to sys.path
-sys.path.insert(0, os.path.abspath(".."))
+from sphinx.ext.autodoc.mock import _MockObject
 
-# Project information
+ROOT = Path(__file__).resolve().parent.parent
+
+# Document the package in this checkout, not an installed copy
+sys.path.insert(0, str(ROOT))
+
+# pyproject.toml is the single source of truth for the version
+with (ROOT / "pyproject.toml").open("rb") as pyproject:
+    release = tomllib.load(pyproject)["project"]["version"]
+version = release
+
 project = "MW75 EEG Streamer"
 author = "Arctop"
-copyright = "2025, Arctop"
-release = "1.0.8"
-version = "1.0.8"
+copyright = "2025-2026, Arctop"
 
-# Extensions
 extensions = [
     "sphinx.ext.autodoc",
-    "sphinx.ext.autosummary",
-    "sphinx.ext.viewcode",
     "sphinx.ext.napoleon",
+    "sphinx.ext.viewcode",
     "sphinx.ext.intersphinx",
     "sphinx_autodoc_typehints",
     "myst_parser",
 ]
 
-# Napoleon settings (for Google/NumPy docstring styles)
-napoleon_google_docstring = True
-napoleon_numpy_docstring = True
-napoleon_include_init_with_doc = False
-napoleon_include_private_with_doc = False
-napoleon_include_special_with_doc = True
-napoleon_use_admonition_for_examples = False
-napoleon_use_admonition_for_notes = False
-napoleon_use_admonition_for_references = False
-napoleon_use_ivar = False
-napoleon_use_param = True
-napoleon_use_rtype = True
-napoleon_preprocess_types = False
-napoleon_type_aliases = None
-napoleon_attr_annotations = True
+root_doc = "index"
+source_suffix = {".rst": "restructuredtext", ".md": "markdown"}
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
-# Autodoc settings
+# -- API reference -----------------------------------------------------------
+
+# Platform-specific and optional modules are mocked, so the API pages build on
+# any OS (the docs workflow runs on Linux) without PyObjC or pylsl
+autodoc_mock_imports = ["objc", "Foundation", "IOBluetooth", "pylsl"]
+
+# device/rfcomm_manager.py has an ``IOBluetoothDevice | None`` annotation that
+# Python evaluates at import time (before 3.14), and Sphinx's mock objects do
+# not support ``|``. Without this, the macOS modules (and, on macOS, the whole
+# package) fail to import under the mocks above.
+if "__or__" not in vars(_MockObject):  # hasattr() would find type.__or__
+    _MockObject.__or__ = _MockObject.__ror__ = lambda self, other: self
+
 autodoc_member_order = "bysource"
-autodoc_typehints = "description"
-autodoc_typehints_description_target = "documented"
-autosummary_generate = True
-
-# Define which members to exclude by default
+# Constructor arguments are documented in __init__ docstrings
+autoclass_content = "both"
 autodoc_default_options = {
     "members": True,
     "undoc-members": True,
     "show-inheritance": True,
-    "exclude-members": (
-        # Exclude PyObjC/NSObject internal methods
-        "bundleForClass,isNSArray__,isNSCFConstantString__,isNSData__,isNSDate__,"
-        "isNSDictionary__,isNSNumber__,isNSObject__,isNSOrderedSet__,isNSSet__,"
-        "isNSString__,isNSTimeZone__,isNSURL__,isNSValue__,"
-        "newTaggedNSStringWithASCIIBytes__length__,"
-        "swiftui_addRenderedSubview_positioned_relativeTo_,"
-        "swiftui_insertRenderedSubview_atIndex_,"
-        "CA_interpolateValues___interpolator_"
-    ),
 }
+autodoc_typehints = "description"
+autodoc_typehints_description_target = "documented"
 
-# Add any paths that contain templates here, relative to this directory.
-templates_path = ["_templates"]
+# Docstrings use the Google style ("Args:", "Returns:")
+napoleon_google_docstring = True
+napoleon_numpy_docstring = False
+napoleon_include_init_with_doc = False
+napoleon_use_param = True
+napoleon_use_rtype = True
+napoleon_attr_annotations = True
 
-# List of patterns, relative to source directory, that match files and
-# directories to ignore when looking for source files.
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
-
-# The theme to use for HTML and HTML Help pages
-html_theme = "sphinx_rtd_theme"
-
-# Theme options
-html_theme_options = {
-    "canonical_url": "https://arctop.github.io/mw75-streamer/",
-    "analytics_id": "",
-    "prev_next_buttons_location": "bottom",
-    "style_external_links": False,
-    "vcs_pageview_mode": "",
-    "style_nav_header_background": "#667eea",
-    "collapse_navigation": False,
-    "sticky_navigation": True,
-    "navigation_depth": 4,
-    "includehidden": True,
-    "titles_only": False,
-}
-
-# Add any paths that contain custom static files (such as style sheets) here,
-# relative to this directory. They are copied after the builtin static files,
-# so a file named "default.css" will overwrite the builtin "default.css".
-html_static_path = ["_static"]
-
-# Custom CSS files
-html_css_files = [
-    "custom.css",
-]
-
-# The master toctree document.
-master_doc = "index"
-
-# HTML output options
-html_title = f"{project} Documentation"
-html_short_title = project
-html_logo = None
-html_favicon = "../docs/favicon.svg"
-
-# Output file base name for HTML help builder.
-htmlhelp_basename = "MW75EEGStreamerdoc"
-
-# Intersphinx mapping
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
     "bleak": ("https://bleak.readthedocs.io/en/latest/", None),
 }
+# Without a timeout, a stalled download hangs the build
+intersphinx_timeout = 30
 
-# Source file suffixes
-source_suffix = {
-    ".rst": None,
-    ".md": "myst_parser.sphinx_",
+# -- HTML output --------------------------------------------------------------
+
+html_theme = "furo"
+html_title = f"MW75 EEG Streamer {release}"
+html_favicon = "../docs/favicon.svg"
+html_theme_options = {
+    "source_repository": "https://github.com/arctop/mw75-streamer/",
+    "source_branch": "main",
+    "source_directory": "docs-src/",
+    # Brand indigo from the landing page, darkened for readable links
+    "light_css_variables": {
+        "color-brand-primary": "#5a67d8",
+        "color-brand-content": "#5a67d8",
+    },
+    "dark_css_variables": {
+        "color-brand-primary": "#a3bffa",
+        "color-brand-content": "#a3bffa",
+    },
 }
 
-# MyST settings
+# -- Markdown (MyST) ----------------------------------------------------------
+
 myst_enable_extensions = [
     "colon_fence",
     "deflist",
-    "dollarmath",
     "fieldlist",
-    "html_admonition",
-    "html_image",
-    "linkify",
-    "replacements",
-    "smartquotes",
-    "strikethrough",
     "substitution",
     "tasklist",
 ]
-
-
-def autodoc_skip_member(app, what, name, obj, skip, options):
-    """Skip PyObjC/NSObject internal methods and other irrelevant members"""
-    # Skip PyObjC/NSObject internal methods
-    pyobjc_methods = {
-        "bundleForClass",
-        "isNSArray__",
-        "isNSCFConstantString__",
-        "isNSData__",
-        "isNSDate__",
-        "isNSDictionary__",
-        "isNSNumber__",
-        "isNSObject__",
-        "isNSOrderedSet__",
-        "isNSSet__",
-        "isNSString__",
-        "isNSTimeZone__",
-        "isNSURL__",
-        "isNSValue__",
-        "newTaggedNSStringWithASCIIBytes__length__",
-        "swiftui_addRenderedSubview_positioned_relativeTo_",
-        "swiftui_insertRenderedSubview_atIndex_",
-        "CA_interpolateValues___interpolator_",
-    }
-
-    if name in pyobjc_methods:
-        return True
-
-    # Skip methods starting with common PyObjC patterns
-    if name.startswith(("isNS", "CA_", "swiftui_", "_objc_")):
-        return True
-
-    return skip
-
-
-def setup(app):
-    app.connect("autodoc-skip-member", autodoc_skip_member)

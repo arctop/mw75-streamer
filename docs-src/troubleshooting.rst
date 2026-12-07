@@ -1,403 +1,161 @@
-Troubleshooting Guide
-=====================
+Troubleshooting
+===============
 
-This guide helps resolve common issues when using the MW75 EEG Streamer.
-
-For basic setup information, see the :doc:`installation` and :doc:`quickstart` guides. For technical details, refer to the :doc:`protocol` documentation.
-
-Installation Issues
--------------------
-
-PyObjC Installation Fails
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-**Symptoms:**
-- Error during ``pip install`` or ``uv pip install``
-- "Failed building wheel for pyobjc-\\*" messages
-
-**Solutions:**
-
-1. **Update build tools:**
-
-   .. code-block:: bash
-
-      pip install --upgrade pip setuptools wheel
-      uv pip install "mw75-streamer[all]"
-
-2. **Use uv instead of pip:**
-
-   .. code-block:: bash
-
-      brew install uv
-      uv pip install "mw75-streamer[all]"
-
-3. **Install Xcode command line tools:**
-
-   .. code-block:: bash
-
-      xcode-select --install
-
-LSL Library Not Found
-~~~~~~~~~~~~~~~~~~~~~~
-
-**Symptoms:**
-- ``ImportError: No module named 'pylsl'``
-- ``OSError: Could not find liblsl``
-
-**Solutions:**
-
-1. **Install LSL system library:**
-
-   .. code-block:: bash
-
-      brew install labstreaminglayer/tap/lsl
-      export DYLD_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_LIBRARY_PATH"
-
-2. **Add to shell profile permanently:**
-
-   .. code-block:: bash
-
-      echo 'export DYLD_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_LIBRARY_PATH"' >> ~/.zshrc
-      source ~/.zshrc
-
-Connection Issues
------------------
-
-MW75 Device Not Found
-~~~~~~~~~~~~~~~~~~~~~~
-
-**Symptoms:**
-- "No MW75 device found"
-- BLE scan timeout
-
-**Diagnostic Steps:**
-
-1. **Check Bluetooth pairing:**
-
-   - Open System Preferences → Bluetooth
-   - Verify MW75 Neuro appears in device list
-   - Status should show "Connected"
-
-2. **Verify headphone power:**
-
-   - Ensure headphones are powered on
-   - Check battery level is sufficient (>20%)
-   - Try power cycling the headphones
-
-3. **Test Bluetooth connectivity:**
-
-   .. code-block:: bash
-
-      # Check if device is visible to system
-      system_profiler SPBluetoothDataType | grep -i "mw75\|neuro"
-
-**Solutions:**
-
-1. **Re-pair the device:**
-
-   - Remove MW75 from Bluetooth devices
-   - Power cycle headphones
-   - Re-pair using standard macOS Bluetooth settings
-
-2. **Check permissions:**
-
-   - System Preferences → Security & Privacy → Privacy → Bluetooth
-   - Ensure Terminal/Python has Bluetooth access
-
-3. **Reset Bluetooth module:**
-
-   .. code-block:: bash
-
-      # Reset Bluetooth (requires restart)
-      sudo pkill bluetoothd
-
-BLE Activation Fails
-~~~~~~~~~~~~~~~~~~~~
-
-**Symptoms:**
-- "BLE activation timeout"
-- "Failed to enable EEG mode"
-
-**Solutions:**
-
-1. **Check connection stability:**
-
-   - Ensure headphones are within 1 meter
-   - Reduce 2.4GHz interference (WiFi, other Bluetooth devices)
-
-2. **Retry activation:**
-
-   - BLE activation includes automatic retry logic
-   - Try running with ``--verbose`` to see detailed timing
-
-3. **Manual device reset:**
-
-   - Power off headphones for 10 seconds
-   - Power on and wait 30 seconds before connecting
-
-RFCOMM Connection Lost
-~~~~~~~~~~~~~~~~~~~~~~
-
-**Symptoms:**
-- "RFCOMM connection failed"
-- Data stops flowing mid-session
-
-**Solutions:**
-
-1. **Check interference:**
-
-   - Move closer to headphones
-   - Disable other Bluetooth devices temporarily
-   - Switch to 5GHz WiFi if available
-
-2. **Monitor connection quality:**
-
-   .. code-block:: bash
-
-      # Run with verbose logging
-      python -m mw75_streamer --verbose --csv test.csv
-
-3. **Automatic reconnection:**
-
-   - The streamer includes auto-reconnect logic
-   - Data gaps will be logged but streaming continues
-
-Data Quality Issues
--------------------
-
-High Packet Loss
-~~~~~~~~~~~~~~~~
-
-**Symptoms:**
-- Many missing counter values
-- "Packet loss detected" warnings
-- Irregular packet timing
-
-**Diagnostic:**
+Start with verbose logging, which shows each step of the connection:
 
 .. code-block:: bash
 
-   # Monitor packet loss with verbose logging (prints to console by default)
-   uv run -m mw75_streamer --verbose
+   mw75-streamer --verbose --browser
 
-**Solutions:**
+The quoted messages below are the ones the streamer logs for each problem; ``...``
+stands for details that vary. For the remote-control server, see also
+:ref:`its troubleshooting section <server-troubleshooting>`.
 
-1. **Reduce interference:**
+Installation and platform
+-------------------------
 
-   - Move away from WiFi routers
-   - Disable other 2.4GHz devices
-   - Use USB-wired peripherals instead of wireless
+**"LSL support is not installed"**
+   ``--lsl`` needs the ``lsl`` extra: ``pip install "mw75-streamer[lsl]"`` (or
+   ``uv tool install "mw75-streamer[lsl]"`` for the command-line tools). ``pylsl``
+   1.16 and newer bundles the LSL library, so no Homebrew package or
+   ``DYLD_LIBRARY_PATH`` setting is needed.
 
-2. **Optimize system resources:**
+**PyObjC fails to install (macOS)**
+   PyObjC is installed from prebuilt wheels on supported Python versions. If pip
+   tries to build it from source, upgrade pip (``python -m pip install --upgrade
+   pip``) and check that you use Python 3.11 or newer.
 
-   - Close unnecessary applications
-   - Ensure adequate CPU/memory available
-   - Run with higher process priority if needed (just run with sudo)
+**"MW75 device support is only available on macOS and Windows"**
+   Streaming from the headset is not implemented on Linux yet. Use ``--mock`` for
+   development there.
 
-Many Disconnected Electrodes
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Finding and activating the headset
+----------------------------------
 
-**Symptoms:**
-- EEG channels showing value ``8388607``
-- Poor signal quality in visualization
+**"MW75 not found within 4s. Make sure the headset is powered on, nearby, and not connected to another app over BLE"**
+   - Switch the headset on and keep it close to the computer.
+   - Close other apps that use the headset over Bluetooth LE, such as a phone app,
+     or turn off Bluetooth on that phone.
+   - On macOS, check that your terminal app may use Bluetooth (System Settings >
+     Privacy & Security > Bluetooth).
 
-**Solutions:**
+**"No paired device found matching '...'"**
+   The headset was found over Bluetooth LE, but there is no paired Bluetooth
+   Classic device with that name. Pair the headphones in System Settings >
+   Bluetooth (macOS) or Settings > Bluetooth & devices (Windows 11).
 
-1. **Improve electrode contact:**
+**"The headset reported that EEG streaming could not start. Make sure it is powered on and worn, then try again"**
+   Put the headset on and try again. If it keeps failing, switch the headset off
+   and on.
 
-   - Adjust headphone positioning
-   - Ensure good skin contact (move hair if needed)
+**"BLE activation error: ..."**
+   The Bluetooth LE connection failed during activation. Move closer, switch the
+   headset off and on, or turn Bluetooth off and on in the system settings.
 
-2. **Check headphone condition:**
+Opening the data channel
+------------------------
 
-   - Inspect electrodes for damage or corrosion
-   - Ensure electrodes are not loose
+**macOS: "Could not open RFCOMM channel 25 (IOReturn 0x...). Is the headset connected to this Mac?"**
+   Make sure the headphones are connected to this Mac, not only paired, in System
+   Settings > Bluetooth, and not connected to another computer.
 
-3. **Environmental factors:**
+**macOS: "RFCOMM connection timeout after 10.0s"**
+   The channel did not open in time. Switch the headset off and on, or turn
+   Bluetooth off and on, and try again.
 
-   - Avoid excessive movement during recording
+**Windows: "No paired Classic Bluetooth devices were available (Windows error ...)"**
+   Pair the headphones in Settings > Bluetooth & devices.
 
-Output Issues
--------------
+**Windows: "RFCOMM connection failed for ... channel 25: ..."**
+   Make sure the headset is connected to this PC and not to another device, and
+   that you are wearing it.
 
-CSV Files Not Created
-~~~~~~~~~~~~~~~~~~~~~~
+Streaming stops
+---------------
 
-**Symptoms:**
-- No CSV files appear
-- Permission errors during file creation
+Each of these ends the session with "Data streaming ended unexpectedly: ..." and
+exit status 1.
 
-**Solutions:**
+**"No data received for ...s after connecting (threshold 8s). Make sure the headset is powered on and worn, then try again"**
+   The data channel opened, but the headset never started streaming. Put the
+   headset on before starting: on Windows, the firmware tested so far only streams
+   while the headset is worn.
 
-1. **Check file permissions:**
+**"No data received for ...s (threshold 8s); the headset may have been powered off or moved out of range"**
+   Data stopped in the middle of a session. Check that the headset is on, charged
+   and close to the computer.
 
-   .. code-block:: bash
+**"RFCOMM channel closed by device"**
+   The headset closed the data channel, for example because it was switched off.
+   On Windows, "RFCOMM read failed: ..." means the link failed while reading.
 
-      # Test write access in current directory
-      touch test_file.csv && rm test_file.csv
+Signal and data quality
+-----------------------
 
-2. **Use absolute paths:**
+**A channel reads about 200001 µV**
+   That electrode has no skin contact (lead-off); see :ref:`lead-off`. Adjust the
+   fit and move hair away from the electrodes.
 
-   .. code-block:: bash
+**Dropped packets** (gaps in ``Counter``, or the dashboard's drop count)
+   - Move closer to the computer and away from Wi-Fi routers and other 2.4 GHz
+     devices.
+   - Keep callbacks fast; they run on the thread that receives the data.
+   - Use ``--verbose`` only while diagnosing: it logs every packet.
 
-      python -m mw75_streamer --csv /full/path/to/output.csv
+**Checksum errors**
+   Packets with a bad checksum are dropped and counted; the statistics logged at
+   shutdown show how many. ``--verbose`` logs each one.
 
-3. **Check disk space:**
+Outputs
+-------
 
-   .. code-block:: bash
+**"Could not start the streamer: ..." with a file error**
+   The ``--csv`` or ``--extra`` path cannot be written. Missing parent directories
+   are created, so check permissions and free disk space.
 
-      df -h .
+**"Could not start the dashboard on port 8090: ..."**
+   Another program uses the port. Pick another one with ``--panel-port``.
 
-WebSocket Connection Failed
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**The dashboard cannot connect**
+   Open it from its ``http://`` address (http://localhost:8090/ by default), not
+   from a saved file: the servers refuse connections from pages opened as local
+   files and from other websites (see :ref:`server-origins`).
 
-**Symptoms:**
-- "WebSocket connection failed"
-- Cannot connect to specified URL
+**"WebSocket error: ..." with --ws**
+   The streamer connects to the ``--ws`` URL once, at startup, and does not
+   reconnect. Start the WebSocket server first, then the streamer. To check the
+   output, use ``mw75-test-server --advanced`` (see :doc:`quickstart`). That test
+   server, like the other servers in this package, checks the ``Origin`` header the
+   streamer sends: connect to it through ``localhost``, an IP address or a local
+   host name.
 
-**Solutions:**
-
-1. **Test WebSocket server:**
-
-   .. code-block:: bash
-
-      # Start test server first
-      python -m mw75_streamer.testing --advanced
-
-2. **Check firewall settings:**
-
-   - Ensure port is not blocked
-   - Try localhost connection first: ``ws://localhost:8080``
-
-3. **Verify WebSocket URL format:**
-
-   - Use ``ws://`` for unencrypted connections
-   - Use ``wss://`` for encrypted connections
-
-LSL Stream Not Visible
-~~~~~~~~~~~~~~~~~~~~~~
-
-**Symptoms:**
-- LSL applications don't see the MW75 stream
-- "No LSL streams found"
-
-**Solutions:**
-
-1. **Check LSL installation:**
-
-   .. code-block:: bash
-
-      python -c "import pylsl; print(pylsl.version_info())"
-
-2. **Test with LSL tools:**
-
-   .. code-block:: bash
-
-      # Install LSL apps for testing
-      brew install labstreaminglayer/tap/lsl-apps
-
-      # View available streams
-      lsl_resolve_byprop type EEG
-
-3. **Verify stream name:**
-
-   - Use exact stream name specified with ``--lsl``
-   - Stream names are case-sensitive
-
-Performance Issues
-------------------
-
-High CPU Usage
-~~~~~~~~~~~~~~
-
-**Symptoms:**
-- CPU usage >50% for streaming
-- System becomes unresponsive
-
-**Solutions:**
-
-1. **Reduce output formats:**
-
-   - Use single output instead of multiple
-   - CSV is most efficient, WebSocket least efficient
-
-2. **Optimize Python environment:**
+**The LSL stream is not visible**
+   Check the name you passed to ``--lsl``, and look for the stream from Python:
 
    .. code-block:: bash
 
-      # Use optimized Python build
-      brew install python@3.11
+      python -c "import pylsl; print([s.name() for s in pylsl.resolve_byprop('type', 'EEG', timeout=5)])"
 
-3. **Check for memory leaks:**
+   If the list is empty, check that a firewall is not blocking LSL on your network.
 
-   .. code-block:: bash
+Performance and priority
+------------------------
 
-      # Monitor memory usage
-      python -m mw75_streamer --verbose --csv test.csv &
-      top -pid $!
+- Callbacks run on the thread that receives the data. Keep them well under 2 ms
+  per packet, or hand the work to another thread.
+- ``--verbose`` logs every packet and costs CPU time; leave it off for long
+  sessions.
+- ``sudo`` is not needed. On macOS, the streaming thread already runs at the
+  user-interactive quality-of-service class; ``sudo`` only lowers the process
+  niceness. On Windows, the streamer raises its own process and thread priority.
+  See :doc:`protocol` for details.
 
-High Memory Usage
-~~~~~~~~~~~~~~~~~
-
-**Symptoms:**
-- Memory usage grows over time
-- System runs out of memory during long sessions
-
-**Solutions:**
-
-1. **Restart for long sessions:**
-
-   - Stop and restart streamer every few hours
-   - Monitor memory usage with Activity Monitor
-
-2. **Use appropriate buffer sizes:**
-
-   - Default settings should work for most cases
-   - Avoid unnecessary data retention
-
-Getting Help
+Getting help
 ------------
 
-Enable Verbose Logging
-~~~~~~~~~~~~~~~~~~~~~~
+If a problem persists, open an issue at
+https://github.com/arctop/mw75-streamer/issues and include:
 
-For any issue, start with verbose logging:
-
-.. code-block:: bash
-
-   python -m mw75_streamer --verbose [your normal options]
-
-This provides detailed information about:
-- BLE activation steps
-- RFCOMM connection status
-- Packet validation results
-- Timing information
-
-Collect System Information
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-When reporting issues, include:
-
-.. code-block:: bash
-
-   # Python and package versions
-   python --version
-   pip show mw75-streamer
-
-   # System information
-   sw_vers
-   system_profiler SPBluetoothDataType
-
-   # Bluetooth device status
-   system_profiler SPBluetoothDataType | grep -A 10 -i "mw75\|neuro"
-
-Report Issues
-~~~~~~~~~~~~~
-
-If problems persist:
-
-1. **Check existing issues:** https://github.com/arctop/mw75-streamer/issues
-2. **Create new issue:** Include verbose logs and system information
-3. **Community support:** Discuss on project GitHub page
-
-The development team actively monitors issues and provides support for users.
+- the output of ``mw75-streamer --version`` and ``python --version``
+- your operating system and its version
+- the command you ran and its output with ``--verbose``

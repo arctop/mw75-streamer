@@ -1,9 +1,9 @@
 ---
 layout: null
 title: MW75 EEG Streamer - Real-time EEG Data Streaming
-description: Python package for streaming real-time EEG data from MW75 Neuro headphones. Supports WebSocket, CSV, and LSL outputs for neuroscience research and BCI applications.
+description: Python package for streaming real-time EEG from MW75 Neuro headphones on macOS and Windows 11. Supports CSV, WebSocket, LSL, a live browser dashboard and Python callbacks, for neuroscience research and BCI applications.
 keywords: EEG, MW75, Neuro headphones, brain-computer interface, BCI, neuroscience, real-time streaming, Python, LSL, WebSocket, RFCOMM, Bluetooth, brainwave, electroencephalography
-image: /assets/mw75-preview.png
+image: /assets/mw75-preview.jpg
 ---
 
 <!doctype html>
@@ -39,7 +39,7 @@ image: /assets/mw75-preview.png
         />
         <meta
             property="og:description"
-            content="Python package for streaming real-time EEG data from MW75 Neuro headphones. Supports WebSocket, CSV, and LSL outputs."
+            content="Python package for streaming real-time EEG data from MW75 Neuro headphones. Supports CSV, WebSocket, LSL and a live browser dashboard."
         />
         <meta property="og:type" content="website" />
         <meta
@@ -48,7 +48,7 @@ image: /assets/mw75-preview.png
         />
         <meta
             property="og:image"
-            content="https://arctop.github.io/mw75-streamer/assets/mw75-preview.png"
+            content="https://arctop.github.io/mw75-streamer/assets/mw75-preview.jpg"
         />
 
         <!-- Twitter Card Meta Tags -->
@@ -63,7 +63,7 @@ image: /assets/mw75-preview.png
         />
         <meta
             name="twitter:image"
-            content="https://arctop.github.io/mw75-streamer/assets/mw75-preview.png"
+            content="https://arctop.github.io/mw75-streamer/assets/mw75-preview.jpg"
         />
 
         <meta
@@ -78,15 +78,15 @@ image: /assets/mw75-preview.png
                 "@type": ["SoftwareApplication", "SoftwareSourceCode"],
                 "name": "MW75 EEG Streamer",
                 "alternateName": "mw75-streamer",
-                "description": "Python package for streaming real-time EEG data from MW75 Neuro headphones with support for WebSocket, CSV, and LSL outputs",
+                "description": "Python package for streaming real-time EEG data from MW75 Neuro headphones to CSV, WebSocket, Lab Streaming Layer (LSL), a live browser dashboard or Python callbacks",
                 "applicationCategory": [
                     "Neuroscience Software",
                     "Medical Software",
                     "Research Tool"
                 ],
-                "operatingSystem": "macOS",
+                "operatingSystem": "macOS, Windows 11, Linux (mock mode)",
                 "programmingLanguage": "Python",
-                "runtimePlatform": "Python 3.9+",
+                "runtimePlatform": "Python 3.11+",
                 "url": "https://arctop.github.io/mw75-streamer/",
                 "downloadUrl": "https://github.com/arctop/mw75-streamer",
                 "codeRepository": "https://github.com/arctop/mw75-streamer",
@@ -119,14 +119,15 @@ image: /assets/mw75-preview.png
                     "price": "0",
                     "priceCurrency": "USD"
                 },
-                "softwareRequirements": "macOS, Python 3.9+, MW75 Neuro headphones",
-                "releaseNotes": "Real-time EEG streaming with multiple output formats",
+                "softwareRequirements": "Python 3.11+; MW75 Neuro headphones with macOS or Windows 11 (mock mode runs anywhere)",
+                "releaseNotes": "https://github.com/arctop/mw75-streamer/blob/main/CHANGELOG.md",
                 "featureList": [
-                    "Real-time EEG data streaming",
-                    "Multiple output formats (WebSocket, CSV, LSL)",
-                    "BLE activation and RFCOMM data streaming",
-                    "Packet validation and checksum verification",
-                    "Modular architecture with type safety"
+                    "12-channel EEG streaming in microvolts",
+                    "CSV, WebSocket, LSL and stdout outputs",
+                    "Live browser dashboard that works offline",
+                    "Remote-control WebSocket server",
+                    "Mock device for development without hardware",
+                    "Packet validation, dropped-packet counting and lead-off detection"
                 ],
                 "targetProduct": {
                     "@type": "Product",
@@ -444,20 +445,20 @@ image: /assets/mw75-preview.png
                     <div class="features-grid">
                         <div class="feature-card">
                             <div class="feature-icon">⚡</div>
-                            <h3>High-Speed Streaming</h3>
+                            <h3>12 Channels in Microvolts</h3>
                             <p>
-                                Real-time EEG data streaming with minimal
-                                latency for responsive brain-computer interface
-                                applications.
+                                12 EEG channels plus REF and DRL at a nominal
+                                500 Hz, with checksum validation, dropped-packet
+                                counting and lead-off detection.
                             </p>
                         </div>
                         <div class="feature-card">
                             <div class="feature-icon">🔄</div>
                             <h3>Multiple Output Formats</h3>
                             <p>
-                                Stream to WebSocket, CSV files, Lab Streaming
-                                Layer (LSL), or stdout with simultaneous
-                                multi-format support.
+                                Stream to CSV files, WebSocket clients, Lab
+                                Streaming Layer (LSL), stdout or your own Python
+                                callbacks, alone or combined.
                             </p>
                         </div>
                         <div class="feature-card">
@@ -476,33 +477,34 @@ image: /assets/mw75-preview.png
                                     >MW75 Neuro headphones</a
                                 >
                                 using BLE activation and RFCOMM data streaming
-                                on macOS.
+                                on macOS and Windows 11.
                             </p>
                         </div>
                         <div class="feature-card">
                             <div class="feature-icon">📊</div>
-                            <h3>Data Validation</h3>
+                            <h3>Live Browser Dashboard</h3>
                             <p>
-                                Built-in packet validation, checksum
-                                verification, and automatic conversion to
-                                microvolts for accurate data.
+                                Live EEG traces, per-channel lead-off status,
+                                packet rate and drops, battery and logs, in a
+                                single page that works offline.
                             </p>
                         </div>
                         <div class="feature-card">
                             <div class="feature-icon">🔧</div>
-                            <h3>Modular Architecture</h3>
+                            <h3>Mock Device</h3>
                             <p>
-                                Clean, modular codebase with type safety,
-                                comprehensive logging, and easy extensibility.
+                                Develop and test without hardware: synthetic
+                                500 Hz data on any operating system, including
+                                Linux and CI.
                             </p>
                         </div>
                         <div class="feature-card">
                             <div class="feature-icon">🔬</div>
-                            <h3>Research Ready</h3>
+                            <h3>Remote-Control Server</h3>
                             <p>
-                                Perfect for neuroscience research, BCI
-                                development, and real-time brain signal analysis
-                                applications.
+                                A WebSocket API that lets your application
+                                connect the headset, receive EEG and status
+                                updates, and disconnect it.
                             </p>
                         </div>
                     </div>
@@ -523,67 +525,55 @@ image: /assets/mw75-preview.png
                             color: #856404;
                         "
                     >
-                        <strong>macOS Only:</strong> Currently supported on
-                        macOS only. Linux and Windows support coming soon.
+                        <strong>Platforms:</strong> streaming from the headset
+                        works on macOS and Windows 11. On Linux, use
+                        <code>--mock</code> for synthetic data. Requires Python
+                        3.11 or newer.
                     </p>
-                    <div class="code-block"># Option 1: Install from PyPI (recommended)
-uv pip install mw75-streamer
+                    <div class="code-block"># Try it without a headset (uv runs it without installing)
+uvx mw75-streamer --mock --browser
 
-# For additional features (WebSocket, LSL support):
-uv pip install "mw75-streamer[all]"
+# Install from PyPI
+pip install mw75-streamer
 
-# Or directly (slower):
-pip install "mw75-streamer[all]"
+# Or just the command-line tools
+uv tool install mw75-streamer
 
-# Option 2: Install from source
-# Clone this repository
+# Add Lab Streaming Layer output (pylsl bundles the LSL library)
+pip install "mw75-streamer[lsl]"
+
+# Install from source
 git clone https://github.com/arctop/mw75-streamer.git
-cd mw75_streamer
-
-# Option 2a: Using uv (recommended)
-# 1. Install uv if you need (see installation guide:
-#    https://docs.astral.sh/uv/getting-started/installation)
-brew install uv
-
-# 2. install python, the dependencies and this package
-uv venv && uv pip install -e ".[all]"
-
-# Option 2b: Using pip
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[all]"
-
-# For LSL support on macOS
-brew install labstreaminglayer/tap/lsl
-export DYLD_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_LIBRARY_PATH"</div>
-                    <div class="media-frame">
-                        <img
-                            src="{{ site.baseurl }}/assets/installation.gif"
-                            alt="Installation demo"
-                        />
-                    </div>
+cd mw75-streamer
+uv sync
+uv run mw75-streamer --mock --browser</div>
 
                     <h3 style="margin-top: 2rem; text-align: center">
                         Basic Usage
                     </h3>
-                    <div class="code-block"># Basic streaming
-uv run -m mw75_streamer --browser
+                    <div class="code-block"># Pair the headphones in your Bluetooth settings and put them on
+mw75-streamer --browser                   # live dashboard at http://localhost:8090/
+mw75-streamer --csv eeg.csv               # write a CSV file
+mw75-streamer --ws ws://localhost:8080    # send JSON packets to a WebSocket server
+mw75-streamer --lsl MW75_EEG              # publish a Lab Streaming Layer stream
 
-uv run -m mw75_streamer --csv eeg.csv
+# Combine outputs
+mw75-streamer --csv eeg.csv --ws ws://localhost:8080 --browser
 
-uv run -m mw75_streamer --ws ws://localhost:8080
+# Remote-control WebSocket server for your own app
+mw75-server                               # ws://localhost:8080
 
-uv run -m mw75_streamer --lsl MW75_EEG
-
-# Combined outputs
-uv run -m mw75_streamer --csv eeg.csv --ws ws://localhost:8080</div>
+# Add --mock to any command to use synthetic data</div>
                     <h3 style="margin-top: 2rem; text-align: center">
-                        Browser Visualization
+                        Browser Dashboard
                     </h3>
                     <div class="media-frame">
                         <img
-                            src="{{ site.baseurl }}/assets/browser.gif"
-                            alt="Browser visualization demo"
+                            src="{{ site.baseurl }}/assets/dashboard.png"
+                            alt="The browser dashboard showing packet statistics, the 12 channels with REF and DRL, and the spectrum view with relative band power, streaming from the mock device"
+                            width="1440"
+                            height="1257"
+                            loading="lazy"
                         />
                     </div>
                 </div>
@@ -605,7 +595,7 @@ uv run -m mw75_streamer --csv eeg.csv --ws ws://localhost:8080</div>
                     >
                 </div>
                 <p>
-                    &copy; 2025
+                    &copy; 2025-2026
                     <a
                         href="https://arctop.com"
                         target="_blank"

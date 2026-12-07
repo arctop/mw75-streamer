@@ -1,203 +1,99 @@
-Installation Guide
-==================
+Installation
+============
 
-System Requirements
--------------------
-
-* **Platform**: macOS or Windows 11
-* **Python**: 3.10 or newer
-* **Hardware**: MW75 Neuro headphones paired in the system Bluetooth settings
-
-The MW75 EEG Streamer supports macOS (Bluetooth frameworks through PyObjC) and Windows 11 (standard library Bluetooth sockets). Linux supports mock mode only.
-
-Basic Installation
-------------------
-
-**First, install uv (recommended Python package manager):**
-
-.. code-block:: bash
-
-   # Install uv - see https://docs.astral.sh/uv/getting-started/installation/
-   curl -LsSf https://astral.sh/uv/install.sh | sh
-
-   # Or on macOS with Homebrew:
-   brew install uv
-
-Option 1: From PyPI (Recommended)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. code-block:: bash
-
-   # Basic installation
-   uv pip install mw75-streamer
-
-   # With all optional dependencies (WebSocket, LSL support)
-   uv pip install "mw75-streamer[all]"
-
-Option 2: From Source
-~~~~~~~~~~~~~~~~~~~~~
-
-.. code-block:: bash
-
-   # Clone the repository
-   git clone https://github.com/arctop/mw75-streamer.git
-   cd mw75-streamer
-
-   # Using uv (recommended)
-   uv venv && uv pip install -e ".[all]"
-
-   # OR alternatively using pip
-   python -m venv .venv
-   source .venv/bin/activate
-   pip install -e ".[all]"
-
-Optional Dependencies
----------------------
-
-The package includes several optional dependency groups:
-
-WebSocket Support
-~~~~~~~~~~~~~~~~~
-
-.. code-block:: bash
-
-   uv pip install "mw75-streamer[websocket]"
-
-This adds:
-- ``websocket-client>=1.6.0`` for WebSocket streaming
-
-Lab Streaming Layer (LSL) Support
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. code-block:: bash
-
-   uv pip install "mw75-streamer[lsl]"
-
-This adds:
-- ``pylsl>=1.16.0`` for LSL streaming
-
-For macOS LSL support, you also need:
-
-.. code-block:: bash
-
-   brew install labstreaminglayer/tap/lsl
-   export DYLD_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_LIBRARY_PATH"
-
-Testing Utilities
-~~~~~~~~~~~~~~~~~
-
-.. code-block:: bash
-
-   uv pip install "mw75-streamer[testing]"
-
-This adds:
-- ``websockets>=11.0.0`` for the test WebSocket server
-
-Development Dependencies
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. code-block:: bash
-
-   uv pip install "mw75-streamer[dev]"
-
-This includes all optional dependencies plus development tools:
-- ``pytest>=7.0.0``
-- ``black>=23.0.0``
-- ``flake8>=6.0.0``
-- ``mypy>=1.0.0``
-
-All Dependencies
-~~~~~~~~~~~~~~~~
-
-.. code-block:: bash
-
-   uv pip install "mw75-streamer[all]"
-
-This installs WebSocket, LSL, and testing dependencies.
-
-Documentation Dependencies
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-For building documentation:
-
-.. code-block:: bash
-
-   uv pip install "mw75-streamer[docs]"
-
-This includes:
-- ``sphinx>=7.0.0``
-- ``sphinx-rtd-theme>=2.0.0``
-- ``sphinx-autodoc-typehints>=1.25.0``
-- ``myst-parser>=2.0.0``
-
-Hardware Setup
---------------
-
-MW75 Neuro Headphones
-~~~~~~~~~~~~~~~~~~~~~~
-
-1. **Pair your MW75 Neuro headphones** with your Mac using the standard macOS Bluetooth settings
-2. **Ensure the headphones are connected** before running the streamer
-3. **Position the headphones properly** on your head for good electrode contact
-
-The MW75 Neuro headphones must be properly paired and connected via Bluetooth before the streamer can activate EEG mode.
-
-Verification
+Requirements
 ------------
 
-Test your installation:
+- **Python** 3.11 or newer
+- **To stream from the headset**: macOS or Windows 11, with MW75 Neuro headphones
+  paired in the system Bluetooth settings
+- **Linux**: mock mode (``--mock``) only for now; there is no Linux RFCOMM
+  implementation yet (`contributions welcome
+  <https://github.com/arctop/mw75-streamer/blob/main/CONTRIBUTING.md>`_)
+
+Install from PyPI
+-----------------
 
 .. code-block:: bash
 
-   # Check that the package is installed
-   uv run python -c "import mw75_streamer; print('Installation successful!')"
+   pip install mw75-streamer          # library and command-line tools
+   uv tool install mw75-streamer      # or: just the command-line tools
+   uv add mw75-streamer               # or: add it to a uv project
 
-   # Test the CLI
-   uv run -m mw75_streamer --help
+To try it without installing anything, let `uv <https://docs.astral.sh/uv/>`_ run it:
 
-   # Start a basic test
-   uv run -m mw75_streamer.testing
+.. code-block:: bash
 
-Troubleshooting
----------------
+   uvx mw75-streamer --mock --browser
 
-For comprehensive troubleshooting information, see the :doc:`troubleshooting` guide.
+The package installs three commands. Each also runs as a Python module, and
+each accepts ``--help`` and ``--version``.
 
-Common Installation Issues
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+======================  =====================================  ==============================================
+Command                 Module form                            Purpose
+======================  =====================================  ==============================================
+``mw75-streamer``       ``python -m mw75_streamer``            Stream to CSV, WebSocket, LSL, stdout or the
+                                                               browser dashboard (:doc:`quickstart`)
+``mw75-server``         ``python -m mw75_streamer.server``     Remote-control WebSocket server (:doc:`server`)
+``mw75-test-server``    ``python -m mw75_streamer.testing``    WebSocket sink for testing ``--ws`` output
+======================  =====================================  ==============================================
 
-**PyObjC Installation Fails**
-   On some macOS versions, PyObjC might fail to install. Try:
+Lab Streaming Layer (optional)
+------------------------------
 
-   .. code-block:: bash
+.. code-block:: bash
 
-      # Update pip and try again
-      pip install --upgrade pip setuptools wheel
-      uv pip install "mw75-streamer[all]"
+   pip install "mw75-streamer[lsl]"
+   uv tool install "mw75-streamer[lsl]"    # command-line tools with LSL
 
-**LSL Library Not Found**
-   If you get LSL import errors:
+The ``lsl`` extra installs ``pylsl`` 1.16 or newer, which bundles the LSL library,
+so no separate library install or environment variable is needed. The ``all``
+extra currently installs the same thing.
 
-   .. code-block:: bash
+``websockets`` and ``websocket-client`` are regular dependencies, so ``--browser``,
+``--ws`` and both servers work after a plain install. The ``websocket``, ``testing``
+and ``server`` extras from 1.0.x are still accepted, so existing install commands
+keep working, but they add nothing.
 
-      # Make sure LSL is installed
-      brew install labstreaminglayer/tap/lsl
+From source
+-----------
 
-      # Set the library path
-      export DYLD_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_LIBRARY_PATH"
+.. code-block:: bash
 
-      # Add to your shell profile for persistence
-      echo 'export DYLD_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_LIBRARY_PATH"' >> ~/.zshrc
+   git clone https://github.com/arctop/mw75-streamer.git
+   cd mw75-streamer
+   uv sync                                 # creates .venv with the package and dev tools
+   uv run mw75-streamer --mock --browser
 
-**Permission Issues**
-   On some systems, Bluetooth access might require additional permissions. Check:
+``uv sync --extra lsl`` adds LSL support. ``make check`` runs the same lint, type
+checks and tests as CI, and ``make docs`` builds this documentation into
+``docs/api/``. See `CONTRIBUTING.md
+<https://github.com/arctop/mw75-streamer/blob/main/CONTRIBUTING.md>`_ for the full
+workflow.
 
-   - System Preferences → Security & Privacy → Privacy → Bluetooth
-   - Ensure Terminal/your Python environment has Bluetooth access
+.. _headset-setup:
 
-Next Steps
-----------
+Headset setup
+-------------
 
-After installation, see the :doc:`quickstart` guide for basic usage examples.
+1. **Pair the headphones** in the system Bluetooth settings: System Settings >
+   Bluetooth on macOS, Settings > Bluetooth & devices on Windows 11.
+2. **macOS**: allow Bluetooth access for your terminal app when macOS asks (System
+   Settings > Privacy & Security > Bluetooth).
+3. **Wear the headset** before you start streaming. The electrodes need skin contact
+   for a usable signal, and on Windows the firmware tested so far only starts
+   streaming while the headset is on your head.
+4. **Free the BLE link**: the streamer activates the headset over Bluetooth LE, so
+   it must not be connected to another app over BLE (such as a phone app).
 
-If you encounter any issues, check the :doc:`troubleshooting` guide for solutions to common problems.
+Check the installation
+----------------------
+
+.. code-block:: bash
+
+   mw75-streamer --version
+   mw75-streamer --mock              # prints CSV rows to stdout; press Ctrl+C to stop
+   mw75-streamer --mock --browser    # opens the dashboard with synthetic data
+
+Next, see the :doc:`quickstart`. If something goes wrong, the
+:doc:`troubleshooting` guide lists the common problems and the messages they produce.

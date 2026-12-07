@@ -5,8 +5,8 @@ Demonstrates how to connect to the MW75 WebSocket server and control
 device connections remotely.
 
 Usage:
-    # 1. Start the server in one terminal:
-    uv run -m mw75_streamer.server --port 8080
+    # 1. Start the server in one terminal (add --mock to run without a headset):
+    mw75-server --port 8080
 
     # 2. Run this client in another terminal:
     python examples/websocket_server_client.py

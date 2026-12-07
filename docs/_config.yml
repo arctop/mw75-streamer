@@ -22,9 +22,6 @@ facebook:
   publisher:
 google_site_verification:
 
-# Logo for structured data
-logo: /assets/logo.png
-
 # Social links
 github_username: arctop
 repository: arctop/mw75-streamer
@@ -63,7 +60,6 @@ plugins:
 # Include/Exclude
 include:
   - _pages
-  - mw75_streamer/assets/
   - api/_static
   - api/_modules
   - api/_sources

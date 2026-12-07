@@ -1,80 +1,105 @@
-WebSocket Server (Remote Control)
-===================================
+Remote-Control Server
+=====================
 
-The MW75 WebSocket Server provides a remote control interface for third-party applications to manage MW75 device connections and receive real-time EEG data over WebSocket.
+``mw75-server`` runs a WebSocket server that lets other applications control the
+headset: connect it, receive EEG packets, status updates and logs, and disconnect
+it. Several clients can be connected at once.
 
-Overview
---------
+``mw75-streamer --ws`` works the other way around: it connects *to* your WebSocket
+server and only sends EEG packets. ``mw75-server`` *is* the server: clients connect
+to it and send commands.
 
-Unlike the WebSocket client mode (``--ws``), which connects *to* an existing WebSocket server, the server mode creates a WebSocket server that external applications can connect *to* for remote control.
+The JSON messages described on this page are a public API for third-party
+applications. New fields may be added over time, so ignore fields you do not know.
 
-**Use Cases:**
-
-- Web applications controlling MW75 devices
-- Mobile apps requiring EEG data
-- Distributed systems with centralized device management
-- Remote monitoring and control scenarios
-
-Starting the Server
+Starting the server
 -------------------
-
-Basic Usage
-~~~~~~~~~~~
 
 .. code-block:: bash
 
-   # Start on default port 8080
-   uv run -m mw75_streamer.server
+   mw75-server                                         # ws://localhost:8080
+   mw75-server --mock                                  # simulated headset, any OS
+   mw75-server --port 9000                             # another port
+   mw75-server --allow-origin https://app.example.com  # accept a web app hosted elsewhere
+   mw75-server --verbose                               # debug logging
 
-   # Start on custom port
-   uv run -m mw75_streamer.server --port 9000
+``python -m mw75_streamer.server`` works the same way.
 
-   # Listen on all interfaces (for remote access)
-   uv run -m mw75_streamer.server --host 0.0.0.0 --port 8080
+.. list-table::
+   :header-rows: 1
+   :widths: 32 68
 
-   # Enable verbose logging
-   uv run -m mw75_streamer.server --port 8080 --verbose
+   * - Option
+     - Effect
+   * - ``--host HOST``
+     - Interface to listen on (default ``localhost``). ``0.0.0.0`` listens on all
+       interfaces; read :ref:`server-security` first.
+   * - ``-p``, ``--port PORT``
+     - Port for the WebSocket server and the dashboard (default ``8080``).
+   * - ``--allow-origin ORIGIN``
+     - Also accept browser pages from this origin; repeatable. See
+       :ref:`server-origins`.
+   * - ``--mock``
+     - Use the simulated headset: no hardware needed, works on every platform.
+   * - ``-v``, ``--verbose``
+     - Debug logging. Without it, the package's log output, on the console and
+       forwarded to clients, only includes warnings and errors; the server still
+       prints its progress.
+   * - ``--version``
+     - Print the version and exit.
 
-Connection Behavior
-~~~~~~~~~~~~~~~~~~~
+The server starts idle: it does not touch the headset until a client sends
+``connect``. Stop it with Ctrl+C.
 
-- Server starts **idle** (no device connection)
-- **Multiple clients** can connect simultaneously
-- Only **one client** can control device connection at a time
-- First client to send ``connect`` command gains control
-- Control is released when controlling client disconnects
-- All clients receive EEG data, status updates, and logs
-- Clients can broadcast messages to each other
-- Device stays connected when controlling client disconnects (if other clients remain)
+The same port serves the :ref:`dashboard <server-dashboard>` at
+http://localhost:8080/. WebSocket clients may connect on any path, so
+``ws://localhost:8080`` (as in 1.0.x) and ``ws://localhost:8080/ws`` (used by the
+dashboard) both work.
 
-Message Protocol
+Connection model
 ----------------
 
-All messages use JSON format with this structure:
+- **Many clients.** Any number of clients can be connected at once. Every client
+  receives status updates, EEG data, heartbeats, device errors and, once a client
+  has sent ``connect``, log messages.
+- **One controller.** The client that sends ``connect`` controls the headset. While
+  it is connected, ``connect`` and ``disconnect`` from other clients get a
+  ``DEVICE_CONTROL_TAKEN`` error.
+- **Control is released** when the controlling client disconnects. The headset stays
+  connected while other clients remain, and every remaining client is told that
+  control is available. While no client has control, any client can send
+  ``disconnect``; ``connect`` returns ``ALREADY_CONNECTED`` until the headset has
+  been disconnected.
+- **The last client leaving** disconnects the headset and stops auto-reconnect.
+- **Broadcasts** let clients relay their own messages to each other.
+
+Message format
+--------------
+
+Every message, in both directions, is a JSON object with three fields:
 
 .. code-block:: json
 
    {
      "id": "unique-message-id",
      "type": "message-type",
-     "data": { }
+     "data": {}
    }
 
-**Message Fields:**
+- ``id``: an identifier such as a UUID. Replies to a command (``command_ack``,
+  ``pong``, the ``status`` reply and errors about the command) carry the ``id`` of
+  the command; if the command had none, or could not be parsed, the server
+  generates one. Messages the server sends on its own get a new UUID.
+- ``type``: the message type, listed below.
+- ``data``: the payload. Commands without parameters may omit it.
 
-- ``id`` - Unique identifier (UUID) for the message
-- ``type`` - Message type (see below)
-- ``data`` - Type-specific data payload
-
-Client Commands
+Client commands
 ---------------
 
-Commands sent from client to server:
+connect
+~~~~~~~
 
-Connect Command
-~~~~~~~~~~~~~~~
-
-Request connection to MW75 device:
+Connect to the headset and take control of it:
 
 .. code-block:: json
 
@@ -89,15 +114,25 @@ Request connection to MW75 device:
 
 **Parameters:**
 
-- ``auto_reconnect`` (boolean, default: false) - Enable automatic reconnection on disconnect
-- ``log_level`` (string, default: "ERROR") - Log level: "DEBUG", "INFO", "WARNING", or "ERROR"
+- ``auto_reconnect`` (boolean, default ``false``): reconnect automatically when the
+  connection fails or drops; see :ref:`server-auto-reconnect`.
+- ``log_level`` (string, default ``"ERROR"``): the lowest level of log messages
+  forwarded to clients: ``"DEBUG"``, ``"INFO"``, ``"WARNING"`` or ``"ERROR"``
+  (case does not matter). See :ref:`server-logs`.
 
-**Response:** Server sends ``command_ack`` followed by status updates
+**Response:** a ``command_ack`` to the sender, then ``status`` updates to every
+client (``connecting``, then ``connected``) and ``eeg_data`` messages. The
+acknowledgment only confirms the command; if the connection fails, an ``error``
+message follows (for example ``BLE_ACTIVATION_FAILED``).
 
-Disconnect Command
-~~~~~~~~~~~~~~~~~~
+**Errors:** ``DEVICE_CONTROL_TAKEN`` (another client has control),
+``ALREADY_CONNECTED`` (the headset is connected or connecting) and
+``INVALID_LOG_LEVEL``.
 
-Request disconnection from MW75 device:
+disconnect
+~~~~~~~~~~
+
+Disconnect from the headset and stop auto-reconnect:
 
 .. code-block:: json
 
@@ -107,12 +142,18 @@ Request disconnection from MW75 device:
      "data": {}
    }
 
-**Response:** Server sends ``command_ack`` and disconnects from device
+**Response:** a ``command_ack`` to the sender, then ``status`` updates to every
+client: ``disconnecting`` and finally ``idle`` (a ``disconnected`` update may come
+in between). If no headset is connected, every client receives an ``idle`` status
+with the message "No active device connection" instead. In mock mode,
+``disconnect`` stops the synthetic stream.
 
-Status Query
-~~~~~~~~~~~~
+**Errors:** ``DEVICE_CONTROL_TAKEN`` (another client has control).
 
-Query current connection status:
+status
+~~~~~~
+
+Ask for the current state:
 
 .. code-block:: json
 
@@ -122,7 +163,7 @@ Query current connection status:
      "data": {}
    }
 
-**Response:** Server sends current status information:
+**Response,** to the sender only:
 
 .. code-block:: json
 
@@ -134,24 +175,27 @@ Query current connection status:
        "auto_reconnect": true,
        "log_level": "ERROR",
        "battery_level": 85,
+       "device_address": "AA:BB:CC:DD:EE:FF",
        "has_control": true,
        "total_clients": 3
      }
    }
 
-**Status Fields:**
+- ``device_state``: the connection state (see :ref:`connection states
+  <server-states>`). This reply calls it ``device_state``; status updates call it
+  ``state``.
+- ``auto_reconnect``: whether auto-reconnect is enabled.
+- ``log_level``: the log level set by the last ``connect`` (``"ERROR"`` if none).
+- ``battery_level``: battery percentage (0 to 100), or ``null`` if unknown.
+- ``device_address``: the headset's Bluetooth address as reported by the operating
+  system, or ``null`` when no headset is connected.
+- ``has_control``: whether this client controls the headset.
+- ``total_clients``: the number of connected clients.
 
-- ``device_state`` - Current connection state (see Connection States below)
-- ``auto_reconnect`` - Whether auto-reconnect is enabled
-- ``log_level`` - Current log level filter
-- ``battery_level`` - Device battery percentage (0-100), or ``null`` if not available
-- ``has_control`` - Whether this client currently has device control (boolean)
-- ``total_clients`` - Number of connected clients (integer)
+ping
+~~~~
 
-Ping/Pong
-~~~~~~~~~
-
-Keepalive mechanism (optional, server sends automatic heartbeats):
+Optional keepalive; the server also sends heartbeats on its own.
 
 .. code-block:: json
 
@@ -161,12 +205,23 @@ Keepalive mechanism (optional, server sends automatic heartbeats):
      "data": {}
    }
 
-**Response:** Server sends ``pong`` message
+**Response:**
 
-Broadcast Command
-~~~~~~~~~~~~~~~~~
+.. code-block:: json
 
-Send a message to all other connected clients:
+   {
+     "id": "msg-4",
+     "type": "pong",
+     "data": {
+       "timestamp": 1765000000.123
+     }
+   }
+
+broadcast
+~~~~~~~~~
+
+Relay any JSON object to every other connected client. It does not need control of
+the headset.
 
 .. code-block:: json
 
@@ -179,13 +234,21 @@ Send a message to all other connected clients:
      }
    }
 
-**Parameters:**
+**Response** to the sender:
 
-- ``data`` - Any JSON object to broadcast to other clients
+.. code-block:: json
 
-**Response:** Server sends ``command_ack`` to sender, and forwards the broadcast to all other clients with sender information
+   {
+     "id": "msg-5",
+     "type": "command_ack",
+     "data": {
+       "command": "broadcast",
+       "message": "Message broadcast to 2 other client(s)",
+       "recipients": 2
+     }
+   }
 
-**Received by other clients:**
+**Received by every other client,** with the sender's ``id``:
 
 .. code-block:: json
 
@@ -198,26 +261,19 @@ Send a message to all other connected clients:
          "custom_field": "your data",
          "another_field": 123
        },
-       "timestamp": 1234567890.123
+       "timestamp": 1765000000.123
      }
    }
 
-**Use Cases:**
+``from`` is the sender's IP address and port as seen by the server.
 
-- Client-to-client communication
-- Coordinating multiple viewers
-- Sharing analysis results between clients
-- Custom application-specific messaging
-
-Server Messages
+Server messages
 ---------------
 
-Messages sent from server to client:
+command_ack
+~~~~~~~~~~~
 
-Command Acknowledgement
-~~~~~~~~~~~~~~~~~~~~~~~
-
-Confirms command receipt:
+Confirms that a command was received. The ``data`` depends on the command:
 
 .. code-block:: json
 
@@ -232,10 +288,15 @@ Confirms command receipt:
      }
    }
 
-Status Updates
-~~~~~~~~~~~~~~
+For ``disconnect``, ``data`` is ``{"command": "disconnect", "message": "Disconnect
+command received"}``; for ``broadcast`` it also has ``recipients`` (see above).
 
-Connection state changes:
+status
+~~~~~~
+
+Status updates are sent to every client when the connection state changes, to each
+client right after it connects, and to the remaining clients when the controlling
+client leaves:
 
 .. code-block:: json
 
@@ -244,33 +305,37 @@ Connection state changes:
      "type": "status",
      "data": {
        "state": "connected",
-       "message": "Successfully connected to MW75 device",
-       "timestamp": 1234567890.123,
-       "battery_level": 85
+       "message": "Successfully connected to MW75 device, streaming EEG data",
+       "timestamp": 1765000000.123,
+       "battery_level": 85,
+       "device_address": "AA:BB:CC:DD:EE:FF"
      }
    }
 
-**Status Update Fields:**
+- ``state``: the connection state (see below).
+- ``message``: a human-readable description. The wording may change; do not parse it.
+- ``timestamp``: when the update was sent, in Unix seconds.
+- ``battery_level``: battery percentage (0 to 100), or ``null`` if unknown.
+- ``device_address``: the headset's Bluetooth address, or ``null``.
 
-- ``state`` - Current connection state (see Connection States below)
-- ``message`` - Human-readable status message
-- ``timestamp`` - Unix timestamp of status update
-- ``battery_level`` - Device battery percentage (0-100), or ``null`` if not available
+.. _server-states:
 
-**Connection States:**
+**Connection states:**
 
-- ``idle`` - No device connection
-- ``connecting`` - Attempting device connection
-- ``connected`` - Device connected and streaming
-- ``disconnecting`` - Disconnecting from device
-- ``disconnected`` - Device disconnected
-- ``reconnecting`` - Auto-reconnect in progress
-- ``error`` - Error state
+- ``idle``: no headset connection
+- ``connecting``: connecting to the headset
+- ``connected``: connected and streaming
+- ``disconnecting``: disconnecting from the headset
+- ``disconnected``: the connection ended (on request, or because the stream ended)
+- ``reconnecting``: auto-reconnect is waiting before its next attempt (status
+  updates only; the ``status`` reply never reports it)
+- ``error``: the last operation on the headset failed; an ``error`` message gave
+  the reason
 
-EEG Data
+eeg_data
 ~~~~~~~~
 
-Real-time EEG packets (sent at ~500Hz when connected):
+One message per EEG packet, sent to every client (nominally 500 per second):
 
 .. code-block:: json
 
@@ -278,7 +343,7 @@ Real-time EEG packets (sent at ~500Hz when connected):
      "id": "uuid",
      "type": "eeg_data",
      "data": {
-       "timestamp": 1234567890.123,
+       "timestamp": 1765000000.123,
        "event_id": 239,
        "counter": 42,
        "ref": 123.45,
@@ -301,20 +366,25 @@ Real-time EEG packets (sent at ~500Hz when connected):
      }
    }
 
-**Fields:**
+- ``timestamp``: time the host received the packet, in Unix seconds (a float)
+- ``event_id``: always ``239`` for EEG data
+- ``counter``: packet counter from 0 to 255, wrapping around; a gap means dropped
+  packets
+- ``ref``, ``drl``: REF and DRL electrode values in µV
+- ``channels``: the 12 EEG channels in µV, ``ch1`` to ``ch12``. A channel without
+  skin contact reads about 200001.17 µV (see :ref:`lead-off <lead-off>`).
+- ``feature_status``: the packet's feature status byte
 
-- ``timestamp`` - Unix timestamp (seconds with microsecond precision)
-- ``event_id`` - Always 239 for EEG data
-- ``counter`` - Sequence counter (0-255, wraps around)
-- ``ref`` - Reference electrode value (µV)
-- ``drl`` - Driven Right Leg electrode value (µV)
-- ``channels`` - 12 EEG channels (µV), named ch1 through ch12
-- ``feature_status`` - Device feature status flags
+The fields are the same as in the ``--ws`` output of ``mw75-streamer``, without its
+``type`` field.
 
-Log Messages
-~~~~~~~~~~~~
+.. _server-logs:
 
-Filtered log messages (based on client-requested log level):
+log
+~~~
+
+Log records from the ``mw75_streamer`` package, sent to every client once a client
+has sent ``connect``:
 
 .. code-block:: json
 
@@ -323,23 +393,25 @@ Filtered log messages (based on client-requested log level):
      "type": "log",
      "data": {
        "level": "ERROR",
-       "message": "Connection error: timeout",
-       "logger": "mw75_streamer.device",
-       "timestamp": 1234567890.123
+       "message": "12:34:56 - mw75_streamer.device.ble_manager - ERROR - MW75 not found within 4s. ...",
+       "logger": "mw75_streamer.device.ble_manager",
+       "timestamp": 1765000000.123
      }
    }
 
-**Log Levels:**
+- ``level``: ``DEBUG``, ``INFO``, ``WARNING`` or ``ERROR``
+- ``message``: the formatted log line (time, logger, level and text)
+- ``logger``: the name of the logger that produced the record
+- ``timestamp``: when the record was forwarded, in Unix seconds
 
-- ``DEBUG`` - Detailed diagnostic information
-- ``INFO`` - General informational messages
-- ``WARNING`` - Warning messages (potential issues)
-- ``ERROR`` - Error messages (failures)
+Records below the ``log_level`` of the last ``connect`` are not sent. The
+``mw75-server`` command only produces ``WARNING`` and ``ERROR`` records unless it
+was started with ``--verbose``, so ``INFO`` and ``DEBUG`` messages reach clients
+only then. ``DEBUG`` includes records for the incoming data itself, which can
+amount to hundreds per second.
 
-Error Messages
-~~~~~~~~~~~~~~
-
-Error notifications:
+error
+~~~~~
 
 .. code-block:: json
 
@@ -347,34 +419,94 @@ Error notifications:
      "id": "uuid",
      "type": "error",
      "data": {
-       "code": "CONNECTION_FAILED",
-       "message": "Failed to connect to device",
-       "timestamp": 1234567890.123
+       "code": "BLE_ACTIVATION_FAILED",
+       "message": "MW75 device not found or BLE activation failed",
+       "timestamp": 1765000000.123
      }
    }
 
-**Common Error Codes:**
+Errors about a command go to the client that sent it, with the command's ``id``
+when it could be read. Errors about the headset go to every client. Match on
+``code``; the ``message`` wording may change.
 
-- ``DEVICE_CONTROL_TAKEN`` - Another client currently has device control (cannot connect or disconnect)
-- ``INVALID_JSON`` - Malformed JSON received
-- ``INVALID_MESSAGE`` - Message structure invalid
-- ``MISSING_TYPE`` - Message missing 'type' field
-- ``UNKNOWN_COMMAND`` - Unknown command type
-- ``INVALID_LOG_LEVEL`` - Invalid log level specified
-- ``ALREADY_CONNECTED`` - Device already connected
-- ``BLE_ACTIVATION_FAILED`` - MW75 device not found or BLE activation failed
-- ``RFCOMM_CONNECTION_FAILED`` - RFCOMM data connection failed
-- ``CONNECTION_FAILED`` - Device connection failed
-- ``DISCONNECT_ERROR`` - Error during disconnection
-- ``RECONNECT_FAILED`` - Auto-reconnect attempt failed
-- ``RECONNECT_EXHAUSTED`` - Max reconnection attempts reached
-- ``DEVICE_ERROR`` - Device-level error
-- ``MESSAGE_PROCESSING_ERROR`` - Error processing message
+.. list-table::
+   :header-rows: 1
+   :widths: 30 12 58
 
-Heartbeat Messages
-~~~~~~~~~~~~~~~~~~
+   * - Code
+     - Sent to
+     - Meaning
+   * - ``INVALID_JSON``
+     - Sender
+     - The message is not valid JSON.
+   * - ``INVALID_MESSAGE``
+     - Sender
+     - The message is valid JSON but not an object.
+   * - ``MISSING_TYPE``
+     - Sender
+     - The message has no ``type``.
+   * - ``UNKNOWN_COMMAND``
+     - Sender
+     - The ``type`` is not a known command.
+   * - ``INVALID_LOG_LEVEL``
+     - Sender
+     - ``connect`` asked for a log level other than ``DEBUG``, ``INFO``,
+       ``WARNING`` or ``ERROR``.
+   * - ``ALREADY_CONNECTED``
+     - Sender
+     - ``connect`` while the headset is connected or connecting.
+   * - ``DEVICE_CONTROL_TAKEN``
+     - Sender
+     - ``connect`` or ``disconnect`` while another client controls the headset.
+   * - ``MESSAGE_PROCESSING_ERROR``
+     - Sender
+     - Unexpected error while handling the message.
+   * - ``BLE_ACTIVATION_FAILED``
+     - All
+     - The headset was not found over Bluetooth LE, or activation failed.
+   * - ``RFCOMM_CONNECTION_FAILED``
+     - All
+     - The Bluetooth Classic data channel could not be opened.
+   * - ``CONNECTION_FAILED``
+     - All
+     - The connection could not be started.
+   * - ``DEVICE_ERROR``
+     - All
+     - Unexpected error during the connection. Since 1.1.0 also sent when the
+       headset closes the data channel or reading from it fails.
+   * - ``DATA_STREAM_TIMEOUT``
+     - All
+     - No data for 8 seconds. Sent by the server's data monitor and, since 1.1.0,
+       when the data channel reports that data stopped or never started after
+       connecting (the message then suggests wearing the headset).
+   * - ``DISCONNECT_ERROR``
+     - All
+     - Error while disconnecting from the headset.
+   * - ``RECONNECT_FAILED``
+     - All
+     - An auto-reconnect attempt raised an error.
+   * - ``RECONNECT_EXHAUSTED``
+     - All
+     - Auto-reconnect gave up after 10 attempts.
+   * - ``TIMEOUT_HANDLER_ERROR``
+     - All
+     - Error while cleaning up after a data timeout.
+   * - ``MOCK_CONNECTION_FAILED``
+     - All
+     - Mock mode only: the simulated headset could not start.
+   * - ``MOCK_DEVICE_ERROR``
+     - All
+     - Mock mode only: unexpected error in the simulated headset.
 
-Automatic keepalive (sent every 30 seconds):
+When the data stream ends this way (``DATA_STREAM_TIMEOUT``, or ``DEVICE_ERROR``
+for a closed channel), the server closes the connection to the headset, sends a
+``disconnected`` status and, if enabled, starts auto-reconnect.
+
+heartbeat
+~~~~~~~~~
+
+Sent to each client every 30 seconds, starting 30 seconds after it connects, whether
+or not a headset is connected:
 
 .. code-block:: json
 
@@ -382,357 +514,297 @@ Automatic keepalive (sent every 30 seconds):
      "id": "uuid",
      "type": "heartbeat",
      "data": {
-       "timestamp": 1234567890.123,
-       "battery_level": 85
+       "timestamp": 1765000000.123,
+       "battery_level": 85,
+       "device_address": "AA:BB:CC:DD:EE:FF"
      }
    }
 
-**Heartbeat Fields:**
-
-- ``timestamp`` - Unix timestamp of heartbeat
-- ``battery_level`` - Device battery percentage (0-100), or ``null`` if not available
-
-These heartbeats help monitor connection health and provide periodic battery level updates. The WebSocket library automatically handles connection liveness and will close the connection if it becomes unresponsive.
+``battery_level`` and ``device_address`` are as in status messages. The WebSocket
+library also pings every client and closes connections that stop responding.
 
 Features
 --------
 
-Auto-Reconnect
+.. _server-auto-reconnect:
+
+Auto-reconnect
 ~~~~~~~~~~~~~~
 
-When enabled via the connect command:
+With ``"auto_reconnect": true`` in ``connect``, the server reconnects when
+activation or the data channel fails, and when a streaming session ends without a
+``disconnect`` command (for example, the headset closed the data channel or data
+stopped for 8 seconds).
 
-- Monitors device connection health
-- Automatically attempts reconnection on disconnect
-- Uses exponential backoff (1, 2, 4, 8, 16, 30 seconds max)
-- Maximum 10 reconnection attempts
-- Sends status updates during reconnection
-- Stops on client disconnect command
+- Before each attempt the server sends a ``reconnecting`` status and waits 1, 2, 4,
+  8 and 16 seconds, then 30 seconds for each further attempt.
+- It makes at most 10 attempts. After a successful one it sends a ``connected``
+  status; after the last failed one, ``RECONNECT_EXHAUSTED``, and auto-reconnect is
+  switched off.
+- ``disconnect``, or the last client leaving, stops it.
 
-Log Level Filtering
-~~~~~~~~~~~~~~~~~~~
+Data stream monitoring
+~~~~~~~~~~~~~~~~~~~~~~
 
-Client can request specific log levels in the connect command:
+Once data has started arriving, the server checks every 2 seconds that it still
+does. After 8 seconds without data it sends ``DATA_STREAM_TIMEOUT``,
+disconnects from the headset and, if enabled, starts auto-reconnect. The data
+channel itself also detects when data never starts, or stops for 8 seconds, and
+when the headset closes the channel (see the error table).
 
-- ``DEBUG`` - All logs (very verbose)
-- ``INFO`` - Informational and above
-- ``WARNING`` - Warnings and errors only
-- ``ERROR`` - Errors only (default)
+Battery level
+~~~~~~~~~~~~~
 
-Logs are captured from the entire ``mw75_streamer`` package and filtered before sending to client.
+The battery level is read while the headset is activated over Bluetooth LE, from
+the headset's reply to the battery command or its battery notification. It is not
+refreshed during a session, because the Bluetooth LE link is closed while
+streaming. It appears in status updates, status replies and heartbeats, and is
+``null`` when unknown or when no headset is connected. In mock mode it is ``84``
+while the simulated headset is connected.
 
-Battery Monitoring
-~~~~~~~~~~~~~~~~~~
+Mock mode
+~~~~~~~~~
 
-The server automatically retrieves and reports the MW75 device battery level:
+``mw75-server --mock`` needs no Bluetooth and runs on any operating system.
+``connect`` starts a synthetic 500 Hz stream with the device address
+``00:00:00:00:00:00`` and a battery level of ``84``, and ``disconnect`` stops it.
 
-- Battery level is obtained during device connection via BLE
-- Reported as percentage (0-100)
-- Included in all status messages
-- Periodically updated via heartbeat messages (every 30 seconds)
-- Returns ``null`` when device is not connected or battery level unavailable
+.. _server-dashboard:
 
-**Access Battery Level:**
+Dashboard
+~~~~~~~~~
 
-1. **Query Status:** Send ``status`` command to get current battery level
-2. **Status Updates:** Battery level included in all state change notifications
-3. **Heartbeats:** Periodic updates every 30 seconds while connected
+http://localhost:8080/ (or your ``--host`` and ``--port``) serves the same
+dashboard as ``mw75-streamer --browser``, with Connect and Disconnect buttons. It
+is a regular client of this protocol: it sends ``connect``, ``disconnect`` and
+``status`` commands and follows the same control rules as any other client.
 
-Multi-Client Support
-~~~~~~~~~~~~~~~~~~~~~
-
-Multiple clients can connect simultaneously with the following behavior:
-
-**Connection:**
-
-- Any number of clients can connect to the WebSocket server
-- All clients receive EEG data, status updates, and logs
-
-**Device Control:**
-
-- Only one client can control the device (connect/disconnect commands)
-- First client to send ``connect`` gains control
-- Other clients attempting ``connect`` or ``disconnect`` receive ``DEVICE_CONTROL_TAKEN`` error
-- Control is automatically released when controlling client disconnects
-- Any remaining client can then take control
-
-**Broadcasting:**
-
-- Clients can send broadcast messages to communicate with each other
-- Broadcasts are forwarded to all clients except the sender
-- Sender information is included in forwarded broadcasts
-
-**Device Persistence:**
-
-- Device connection persists when controlling client disconnects (if other clients remain)
-- Device only disconnects when explicitly requested or when all clients disconnect
-
-Connection Lifecycle
+Connection lifecycle
 ~~~~~~~~~~~~~~~~~~~~
 
-**Single Client:**
+**Single client:**
 
-1. Client connects to WebSocket server
-2. Server sends welcome status message
-3. Client sends ``connect`` command (gains control)
-4. Server acknowledges and begins device connection
-5. Device connects, EEG data flows to client
-6. Client sends ``disconnect`` or closes WebSocket
-7. Server disconnects device and cleans up
+1. The client connects and receives a welcome ``status`` message.
+2. It sends ``connect`` (and gains control); the server acknowledges and connects to
+   the headset.
+3. ``status`` updates report ``connecting`` and ``connected``; ``eeg_data`` messages
+   follow.
+4. The client sends ``disconnect`` or closes its WebSocket; the server disconnects
+   from the headset.
 
-**Multiple Clients:**
+**Multiple clients:**
 
-1. Client A connects, sends ``connect`` command (gains control)
-2. Device connects, EEG data flows to Client A
-3. Client B connects while device is connected
-4. Client B receives current device status and EEG data
-5. Client A disconnects (control released, device stays connected)
-6. Client B can now send ``connect`` or ``disconnect`` commands
-7. When last client disconnects, device disconnects
+1. Client A connects and sends ``connect`` (gains control).
+2. Client B connects while the headset is streaming; it receives the current status
+   and then the same ``eeg_data`` as client A.
+3. Client A disconnects: control is released, the headset stays connected, and
+   client B receives a status update saying that control is available.
+4. Client B can now send ``disconnect``; after that, its ``connect`` gives it
+   control.
+5. When the last client disconnects, the server disconnects from the headset.
 
-Python Client Example
----------------------
+.. _server-origins:
 
-Complete Example
-~~~~~~~~~~~~~~~~
+Browser origins
+---------------
+
+Browsers let any website open a WebSocket connection to ``localhost``. To keep the
+pages you visit from reading your EEG data or connecting and disconnecting the
+headset, the server checks the ``Origin`` header of every WebSocket connection. It
+accepts:
+
+- **Clients that send no** ``Origin`` **header.** Python's ``websockets``, native
+  apps and most other non-browser clients send none.
+- **Pages served by this computer:** ``localhost``, ``127.0.0.1`` or ``[::1]`` on
+  any port, such as a web app in development at ``http://localhost:5173``.
+- **Its own dashboard reached through an IP address or a local name,** such as
+  ``http://192.168.1.5:8080/``. The page's origin must match the address used to
+  reach the server, and the host must be an IP address, a name without dots, or a
+  name ending in ``.local``.
+- **Origins given with** ``--allow-origin``.
+
+Everything else gets HTTP 403, and the server logs a warning that names the refused
+origin (once per origin). That includes pages from other websites, pages opened from local files or
+sandboxed frames (they send ``Origin: null``), and DNS names a website could point
+at your computer.
+
+To accept a web app hosted elsewhere, pass its origin exactly as the browser sends
+it: scheme, host and, if not the default, port, with no path or trailing slash. The
+option can be repeated:
+
+.. code-block:: bash
+
+   mw75-server --allow-origin https://app.example.com
+   mw75-server --allow-origin https://app.example.com --allow-origin https://staging.example.com
+   mw75-server --allow-origin null    # pages opened from local files
+   mw75-server --allow-origin '*'     # any origin, as in 1.0.x
+
+Some non-browser clients do send an ``Origin`` header. The Python
+``websocket-client`` library sends one built from the URL, which is accepted for
+``localhost``, IP addresses and local names; to connect through another DNS name,
+pass ``suppress_origin=True`` to the library or allow that origin.
+
+``mw75-streamer --browser`` and ``mw75-test-server --advanced`` apply the same
+rules. ``mw75-test-server`` also has ``--allow-origin``, for a streamer that connects
+to it through a DNS name; ``mw75-streamer --browser`` has none, because only its own
+dashboard needs to connect.
+
+.. _server-security:
+
+Security
+--------
+
+- **No authentication or encryption.** Any program that can reach the port can
+  connect, read the EEG stream and control the headset. The origin check above
+  protects against web pages in your browser, not against other programs or
+  devices.
+- **Local by default.** The server listens on ``localhost``. ``--host 0.0.0.0``
+  makes it reachable from your network; do that only on networks you trust.
+- **Remote access:** put the server behind a reverse proxy that adds TLS and
+  authentication, rather than exposing it directly.
+- **Keep** ``--allow-origin`` **narrow.** ``'*'`` lets every website you visit use
+  the server.
+
+Client examples
+---------------
+
+Python
+~~~~~~
 
 .. code-block:: python
 
    import asyncio
    import json
    import uuid
+
    import websockets
 
-   async def mw75_client():
-       uri = "ws://localhost:8080"
-       
-       async with websockets.connect(uri) as ws:
-           # Send connect command
+
+   async def mw75_client() -> None:
+       async with websockets.connect("ws://localhost:8080") as ws:
            await ws.send(json.dumps({
                "id": str(uuid.uuid4()),
                "type": "connect",
-               "data": {
-                   "auto_reconnect": True,
-                   "log_level": "INFO"
-               }
+               "data": {"auto_reconnect": True, "log_level": "INFO"},
            }))
-           
-           # Receive and process messages
+
            async for message in ws:
-               data = json.loads(message)
-               msg_type = data.get("type")
-               
-               if msg_type == "eeg_data":
-                   channels = data["data"]["channels"]
-                   print(f"Ch1: {channels['ch1']:.1f} µV")
-                   
-               elif msg_type == "status":
-                   state = data["data"]["state"]
-                   battery = data["data"].get("battery_level")
-                   battery_str = f" (Battery: {battery}%)" if battery else ""
-                   print(f"Status: {state}{battery_str}")
-                   
-               elif msg_type == "heartbeat":
-                   battery = data["data"].get("battery_level")
-                   if battery:
-                       print(f"Heartbeat - Battery: {battery}%")
-                   
-               elif msg_type == "error":
-                   code = data["data"]["code"]
-                   msg = data["data"]["message"]
-                   print(f"Error [{code}]: {msg}")
-                   
-               elif msg_type == "log":
-                   level = data["data"]["level"]
-                   msg = data["data"]["message"]
-                   print(f"[{level}] {msg}")
+               msg = json.loads(message)
+               kind, data = msg["type"], msg["data"]
+
+               if kind == "eeg_data":
+                   print(f"Ch1: {data['channels']['ch1']:.1f} µV")
+               elif kind == "status":
+                   battery = data.get("battery_level")
+                   suffix = f" (battery {battery}%)" if battery is not None else ""
+                   print(f"Status: {data.get('state', data.get('device_state'))}{suffix}")
+               elif kind == "error":
+                   print(f"Error [{data['code']}]: {data['message']}")
+               elif kind == "log":
+                   print(f"[{data['level']}] {data['message']}")
+
 
    asyncio.run(mw75_client())
 
-See ``examples/websocket_server_client.py`` for a complete working example.
+`examples/websocket_server_client.py
+<https://github.com/arctop/mw75-streamer/blob/main/examples/websocket_server_client.py>`_
+is a complete example. Try it without a headset:
 
-JavaScript Client Example
-~~~~~~~~~~~~~~~~~~~~~~~~~
+.. code-block:: bash
+
+   mw75-server --mock                          # terminal 1
+   python examples/websocket_server_client.py  # terminal 2
+
+JavaScript
+~~~~~~~~~~
+
+In a browser, the page must be served from ``localhost`` (or an origin allowed with
+``--allow-origin``):
 
 .. code-block:: javascript
 
    const ws = new WebSocket('ws://localhost:8080');
 
    ws.onopen = () => {
-     // Connect to device
      ws.send(JSON.stringify({
        id: crypto.randomUUID(),
        type: 'connect',
-       data: {
-         auto_reconnect: true,
-         log_level: 'ERROR'
-       }
+       data: { auto_reconnect: true, log_level: 'ERROR' }
      }));
    };
 
    ws.onmessage = (event) => {
-     const data = JSON.parse(event.data);
-     
-     switch (data.type) {
+     const msg = JSON.parse(event.data);
+
+     switch (msg.type) {
        case 'eeg_data':
-         const ch1 = data.data.channels.ch1;
-         console.log(`Ch1: ${ch1.toFixed(1)} µV`);
+         console.log(`Ch1: ${msg.data.channels.ch1.toFixed(1)} µV`);
          break;
-         
        case 'status':
-         const battery = data.data.battery_level;
-         const batteryStr = battery ? ` (Battery: ${battery}%)` : '';
-         console.log(`Status: ${data.data.state}${batteryStr}`);
+         console.log(`Status: ${msg.data.state ?? msg.data.device_state}`);
          break;
-         
-       case 'heartbeat':
-         if (data.data.battery_level) {
-           console.log(`Battery: ${data.data.battery_level}%`);
-         }
+       case 'heartbeat': {
+         const battery = msg.data.battery_level;
+         console.log(battery === null ? 'Battery: unknown' : `Battery: ${battery}%`);
          break;
-         
+       }
        case 'error':
-         console.error(`Error: ${data.data.message}`);
+         console.error(`Error [${msg.data.code}]: ${msg.data.message}`);
          break;
      }
    };
 
-   ws.onerror = (error) => {
-     console.error('WebSocket error:', error);
-   };
+Embedding the server
+~~~~~~~~~~~~~~~~~~~~
 
-Testing
--------
+:class:`~mw75_streamer.server.ws_server.MW75WebSocketServer` runs the same server
+inside your own asyncio program:
 
-Integration Test
-~~~~~~~~~~~~~~~~
+.. code-block:: python
 
-Test with actual MW75 device:
+   import asyncio
 
-.. code-block:: bash
+   from mw75_streamer.server import MW75WebSocketServer
 
-   # Terminal 1: Start server
-   uv run -m mw75_streamer.server --port 8080 --verbose
+   server = MW75WebSocketServer(
+       host="localhost",
+       port=8080,
+       use_mock=True,  # False for the headset
+       allowed_origins=["https://app.example.com"],
+   )
+   asyncio.run(server.start())  # serves until canceled
 
-   # Terminal 2: Run example client
-   python examples/websocket_server_client.py
+With a headset on macOS, run it on the main thread: the server interleaves the
+macOS Bluetooth run loop with the asyncio event loop.
 
-The example client will connect, start device streaming, receive EEG packets, and disconnect.
-
-API Reference
--------------
-
-Server Class
-~~~~~~~~~~~~
-
-.. automodule:: mw75_streamer.server.ws_server
-   :members:
-   :undoc-members:
-   :show-inheritance:
-   :no-index:
-
-Comparison: Client vs Server Mode
-----------------------------------
-
-The package offers two WebSocket modes:
-
-**Client Mode** (``--ws``)
-  - Streamer connects *to* existing WebSocket server
-  - Sends EEG data to server
-  - Simple one-way data streaming
-  - Use for: sending data to existing infrastructure
-
-**Server Mode** (``-m mw75_streamer.server``)
-  - Streamer *is* the WebSocket server
-  - Clients connect to control device and receive data
-  - Two-way command/response protocol
-  - Use for: remote control applications
-
-Both modes can coexist - you can run the server mode and also use ``--ws`` to forward data elsewhere simultaneously.
+.. _server-troubleshooting:
 
 Troubleshooting
 ---------------
 
-Connection Refused
-~~~~~~~~~~~~~~~~~~
+**Connection refused.** Make sure the server is running and listening on the port
+you use (``mw75-server --port 8080``), and try ``ws://localhost:8080`` first. If
+another program holds the port, start the server with another ``--port``.
 
-**Problem:** Client cannot connect to server
+**HTTP 403 when connecting.** The server refused the page's origin and logged a
+warning naming it. Serve the page from ``localhost``, or restart the server with
+``--allow-origin`` followed by that origin (see :ref:`server-origins`).
 
-**Solutions:**
+**DEVICE_CONTROL_TAKEN.** Another client controls the headset. Send ``status``
+and check ``has_control``; wait until the controlling client disconnects.
 
-1. Ensure server is running:
+**Status stays at connecting, or BLE_ACTIVATION_FAILED.** Make sure the headset is
+paired, powered on, worn and not connected to another app over Bluetooth LE. Run
+the server with ``--verbose`` for details, and see :doc:`troubleshooting`.
 
-   .. code-block:: bash
+**No eeg_data messages.** Send ``status`` and check that ``device_state`` is
+``connected``, and watch for ``error`` messages such as ``DATA_STREAM_TIMEOUT``.
 
-      uv run -m mw75_streamer.server --port 8080
+**No log messages.** Logs are only forwarded after a client sends ``connect``, at
+or above its ``log_level``. ``INFO`` and ``DEBUG`` records need a server started
+with ``--verbose``.
 
-2. Check port availability:
+API reference
+-------------
 
-   .. code-block:: bash
-
-      lsof -i :8080
-
-3. Verify firewall settings allow connections
-
-4. Try localhost first: ``ws://localhost:8080``
-
-Device Control Taken
-~~~~~~~~~~~~~~~~~~~~
-
-**Problem:** "DEVICE_CONTROL_TAKEN" error when trying to connect or disconnect
-
-**Solutions:**
-
-1. Another client currently has device control
-2. Wait for controlling client to disconnect
-3. Check status with ``status`` command to see ``has_control`` field
-4. Only the client with control can send ``connect`` or ``disconnect`` commands
-
-Device Won't Connect
-~~~~~~~~~~~~~~~~~~~~
-
-**Problem:** Status stays in "connecting" state
-
-**Solutions:**
-
-1. Ensure MW75 headphones are paired and powered on
-2. Check Bluetooth connection in System Preferences
-3. Run server with ``--verbose`` to see detailed logs
-4. See :doc:`troubleshooting` for device-specific issues
-
-No EEG Data
-~~~~~~~~~~~
-
-**Problem:** Connected but no ``eeg_data`` messages
-
-**Solutions:**
-
-1. Check device state with status command
-2. Ensure device successfully connected (status = "connected")
-3. Monitor for error messages
-4. Check log messages for connection issues
-
-Security Considerations
------------------------
-
-The WebSocket server provides no built-in authentication or encryption:
-
-**Recommendations:**
-
-- Bind to ``localhost`` only for local applications
-- Use a reverse proxy (nginx, Apache) for remote access
-- Implement TLS/SSL at proxy level for encryption
-- Add authentication at application level if needed
-- Run on isolated network for sensitive applications
-- Never expose directly to public internet
-
-For production deployments, consider wrapping the server with proper security infrastructure.
-
-Next Steps
-----------
-
-- See :doc:`quickstart` for basic MW75 usage
-- Read :doc:`protocol` for technical details
-- Check :doc:`troubleshooting` for common issues
-- Review ``examples/websocket_server_client.py`` for complete client implementation
-
+See :mod:`mw75_streamer.server.ws_server` in the :doc:`api`.
