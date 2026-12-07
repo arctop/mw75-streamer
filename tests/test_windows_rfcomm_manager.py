@@ -4,7 +4,7 @@ import asyncio
 import socket
 import sys
 import threading
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -23,20 +23,20 @@ class FakeSocket:
 
     def __init__(
         self,
-        chunks: Optional[List[bytes]] = None,
-        connect_error: Optional[OSError] = None,
-        recv_error: Optional[OSError] = None,
-        sockopt_error: Optional[OSError] = None,
+        chunks: list[bytes] | None = None,
+        connect_error: OSError | None = None,
+        recv_error: OSError | None = None,
+        sockopt_error: OSError | None = None,
     ) -> None:
         self.chunks = list(chunks or [])
         self.connect_error = connect_error
         self.recv_error = recv_error
         self.sockopt_error = sockopt_error
-        self.connected_to: Optional[Tuple[str, int]] = None
+        self.connected_to: tuple[str, int] | None = None
         self.closed = False
         self.shutdown_calls = 0
-        self.timeouts: List[float] = []
-        self.sockopts: List[Tuple[int, int, int]] = []
+        self.timeouts: list[float] = []
+        self.sockopts: list[tuple[int, int, int]] = []
 
     def setsockopt(self, level: int, option: int, value: int) -> None:
         if self.sockopt_error:
@@ -46,7 +46,7 @@ class FakeSocket:
     def settimeout(self, timeout: float) -> None:
         self.timeouts.append(timeout)
 
-    def connect(self, endpoint: Tuple[str, int]) -> None:
+    def connect(self, endpoint: tuple[str, int]) -> None:
         if self.connect_error:
             raise self.connect_error
         self.connected_to = endpoint
@@ -74,7 +74,7 @@ class TimeoutSocket(FakeSocket):
 
     def recv(self, size: int) -> bytes:
         self.recv_started.set()
-        raise socket.timeout()
+        raise TimeoutError()
 
 
 @pytest.mark.parametrize(
@@ -99,12 +99,12 @@ def test_rejects_malformed_bluetooth_address(address: str) -> None:
 
 def _connect_with_fakes(
     manager: RFCOMMManager,
-    fakes: List[FakeSocket],
-    addresses: Optional[List[str]] = None,
-) -> Tuple[bool, List[Tuple[int, int, int]]]:
+    fakes: list[FakeSocket],
+    addresses: list[str] | None = None,
+) -> tuple[bool, list[tuple[int, int, int]]]:
     """Connect the manager against socket doubles, recording constructor args."""
     remaining = list(fakes)
-    constructor_args: List[Tuple[int, int, int]] = []
+    constructor_args: list[tuple[int, int, int]] = []
 
     def fake_socket_factory(family: int, kind: int, proto: int) -> FakeSocket:
         constructor_args.append((family, kind, proto))
@@ -189,7 +189,7 @@ def test_connect_tries_next_candidate_after_failure() -> None:
 
 
 def test_receive_loop_delivers_raw_chunks_and_stop_terminates() -> None:
-    delivered: List[bytes] = []
+    delivered: list[bytes] = []
     fake = FakeSocket([b"first", b"second"])
     manager = RFCOMMManager("MW75 Neuro", delivered.append)
     assert _connect_with_fake(manager, fake)
@@ -207,7 +207,7 @@ def test_receive_loop_delivers_raw_chunks_and_stop_terminates() -> None:
 
 
 def test_receive_loop_delivers_each_raw_chunk() -> None:
-    delivered: List[bytes] = []
+    delivered: list[bytes] = []
     fake = FakeSocket([b"first", b"second"])
     manager = RFCOMMManager("MW75 Neuro", delivered.append)
     assert _connect_with_fake(manager, fake)
@@ -316,11 +316,11 @@ def test_connect_returns_false_when_paired_device_is_missing() -> None:
 class _ScriptedManager:
     """RFCOMM manager double for exercising MW75Device's failure reporting."""
 
-    stream_error_after_run: Optional[str] = None
+    stream_error_after_run: str | None = None
 
     def __init__(self, device_name: str, data_callback: Callable[[bytes], None]) -> None:
         self.device_address = "50:0B:91:A9:39:07"
-        self.stream_error: Optional[str] = None
+        self.stream_error: str | None = None
 
     def connect(self) -> bool:
         return True
@@ -344,7 +344,7 @@ class _ScriptedManager:
     [(None, True), ("RFCOMM channel closed by device", False)],
 )
 def test_connect_and_stream_reports_stream_failures(
-    stream_error: Optional[str], expected_result: bool
+    stream_error: str | None, expected_result: bool
 ) -> None:
     from mw75_streamer.device import mw75_device as mw75_device_module
 

@@ -9,8 +9,8 @@ connected and releases resources on disconnect.
 import asyncio
 import json
 import logging
-from typing import Set, Optional, Dict, Any
 import threading
+from typing import Any
 
 # WebSocket imports with fallback
 try:
@@ -31,13 +31,13 @@ class PanelServer:
         self.host = host
         self.port = port
         self.logger = get_logger(__name__)
-        self.server: Optional[Any] = None
-        self.clients: Set[Any] = set()
+        self.server: Any | None = None
+        self.clients: set[Any] = set()
         self._lock = asyncio.Lock()
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._queue: Optional[asyncio.Queue] = None
-        self._dispatch_task: Optional[asyncio.Task] = None
-        self._thread: Optional[threading.Thread] = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._queue: asyncio.Queue | None = None
+        self._dispatch_task: asyncio.Task | None = None
+        self._thread: threading.Thread | None = None
 
         if not WEBSOCKETS_AVAILABLE:
             raise ImportError("websockets library not found. Install with: pip install websockets")
@@ -145,7 +145,7 @@ class PanelServer:
     def _has_clients(self) -> bool:
         return len(self.clients) > 0
 
-    async def _broadcast(self, payload: Dict[str, Any]) -> None:
+    async def _broadcast(self, payload: dict[str, Any]) -> None:
         if not self._has_clients():
             return
         message = json.dumps(payload)
@@ -171,7 +171,7 @@ class PanelServer:
             finally:
                 self._queue.task_done()
 
-    def _enqueue(self, payload: Dict[str, Any]) -> None:
+    def _enqueue(self, payload: dict[str, Any]) -> None:
         """Thread-safe enqueue of a payload for broadcast."""
         if not self._queue or not self._loop:
             return
@@ -188,19 +188,19 @@ class PanelServer:
         except Exception:
             pass
 
-    def publish_eeg(self, packet: Dict[str, Any]) -> None:
+    def publish_eeg(self, packet: dict[str, Any]) -> None:
         """Schedule sending EEG packet to clients."""
         if not self._has_clients():
             return
         self._enqueue({"type": "eeg_data", **packet})
 
-    def publish_stats(self, stats: Dict[str, Any]) -> None:
+    def publish_stats(self, stats: dict[str, Any]) -> None:
         """Schedule sending aggregated stats to clients."""
         if not self._has_clients():
             return
         self._enqueue({"type": "stats", **stats})
 
-    def publish_log(self, record: Dict[str, Any]) -> None:
+    def publish_log(self, record: dict[str, Any]) -> None:
         """Schedule sending a log record to clients."""
         if not self._has_clients():
             return

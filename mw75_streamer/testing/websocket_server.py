@@ -6,12 +6,12 @@ Provides WebSocket test servers for validating EEG streaming functionality.
 
 import asyncio
 import json
-import time
-import sys
 import os
+import sys
+import time
 import webbrowser
 from datetime import datetime
-from typing import Set, Optional, Any, List, Dict, Union
+from typing import Any
 
 # WebSocket imports with fallback
 try:
@@ -115,23 +115,23 @@ class WebSocketTestServer:
         self.port = port
         self.verbose = verbose
         self.packet_count = 0
-        self.start_time: Optional[float] = None
+        self.start_time: float | None = None
         self.last_counter = None
         self.dropped_packets = 0
-        self.browser_clients: Set = set()
-        self.packet_timestamps: List[float] = []  # Track packet arrival times for rate calculation
+        self.browser_clients: set = set()
+        self.packet_timestamps: list[float] = []  # Track packet arrival times for rate calculation
 
         # Enhanced statistics tracking
-        self.session_start_time: Optional[float] = None
-        self.first_packet_time: Optional[float] = None
-        self.last_packet_time: Optional[float] = None
+        self.session_start_time: float | None = None
+        self.first_packet_time: float | None = None
+        self.last_packet_time: float | None = None
         self.total_bytes_received = 0
-        self.channel_stats: Dict[str, Dict[str, float]] = {}  # Track min/max/avg for each channel
+        self.channel_stats: dict[str, dict[str, float]] = {}  # Track min/max/avg for each channel
         self.disconnection_events = 0
         self.json_errors = 0
         self.browser_client_count = 0
         self.peak_rate = 0.0
-        self.rate_history: List[float] = []  # Store rate samples for analysis
+        self.rate_history: list[float] = []  # Store rate samples for analysis
 
         self.logger = get_logger(__name__)
 
@@ -266,7 +266,7 @@ class WebSocketTestServer:
         counter: int,
         ref: float,
         drl: float,
-        channels: Dict[str, float],
+        channels: dict[str, float],
         feature_status: int,
     ) -> None:
         """Display detailed packet statistics"""
@@ -551,7 +551,7 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        server: Union[SimpleWebSocketServer, WebSocketTestServer]
+        server: SimpleWebSocketServer | WebSocketTestServer
         if args.advanced:
             server = WebSocketTestServer(args.host, args.port, args.verbose)
         else:

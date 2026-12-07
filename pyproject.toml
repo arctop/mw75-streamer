@@ -1,116 +1,125 @@
 [build-system]
-requires = ["setuptools>=45", "wheel", "setuptools-scm"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
 
 [project]
 name = "mw75-streamer"
 version = "1.0.8"
-description = "Stream EEG data from MW75 Neuro headphones using BLE and RFCOMM"
-authors = [
-    {name = "Eitan Kay", email = "opensource@arctop.com"}
-]
-maintainers = [
-    {name = "Arctop", email = "opensource@arctop.com"}
-]
+description = "Stream 12-channel EEG from MW75 Neuro headphones to CSV, WebSocket, LSL, a browser dashboard, or your own code"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+license-files = ["LICENSE"]
+authors = [{ name = "Eitan Kay", email = "opensource@arctop.com" }]
+maintainers = [{ name = "Arctop", email = "opensource@arctop.com" }]
+requires-python = ">=3.11"
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
     "Topic :: System :: Hardware :: Hardware Drivers",
+    "Typing :: Typed",
 ]
-keywords = ["eeg", "mw75", "neurotechnology", "bluetooth", "streaming", "arctop"]
-
+keywords = ["eeg", "mw75", "neurotechnology", "bluetooth", "streaming", "lsl", "bci", "arctop"]
 dependencies = [
-    "bleak>=0.20.0",
-    "pyobjc>=9.0; sys_platform == 'darwin'",
-    "pyobjc-framework-IOBluetooth>=9.0; sys_platform == 'darwin'",
+    "bleak>=1.0",
+    "pyobjc-framework-IOBluetooth>=10.0; sys_platform == 'darwin'",
+    "websockets>=14.0",
+    "websocket-client>=1.6",
 ]
 
 [project.optional-dependencies]
-websocket = [
-    "websocket-client>=1.6.0"
-]
-lsl = [
-    "pylsl>=1.16.0"
-]
-testing = [
-    "websockets>=11.0.0"
-]
-docs = [
-    "sphinx>=7.0.0",
-    "sphinx-rtd-theme>=2.0.0",
-    "sphinx-autodoc-typehints>=1.25.0",
-    "myst-parser>=2.0.0"
-]
-dev = [
-    "pytest>=7.0.0",
-    "black>=23.0.0",
-    "flake8>=6.0.0",
-    "mypy>=1.0.0",
-    "websocket-client>=1.6.0",
-    "websockets>=11.0.0",
-    "pylsl>=1.16.0",
-    "sphinx>=7.0.0",
-    "sphinx-rtd-theme>=2.0.0",
-    "sphinx-autodoc-typehints>=1.25.0",
-    "myst-parser>=2.0.0"
-]
-all = [
-    "websocket-client>=1.6.0",
-    "websockets>=11.0.0",
-    "pylsl>=1.16.0"
-]
+lsl = ["pylsl>=1.16"]
+all = ["pylsl>=1.16"]
+# Kept so existing install commands keep working; these features are now
+# part of the default installation.
+websocket = ["websocket-client>=1.6"]
+testing = ["websockets>=14.0"]
+server = ["websockets>=14.0"]
 
 [project.urls]
-Homepage = "https://github.com/arctop/mw75-streamer"
+Homepage = "https://arctop.github.io/mw75-streamer/"
 Documentation = "https://arctop.github.io/mw75-streamer/api/"
 Repository = "https://github.com/arctop/mw75-streamer"
-"Bug Tracker" = "https://github.com/arctop/mw75-streamer/issues"
-"Company" = "https://arctop.com"
+Issues = "https://github.com/arctop/mw75-streamer/issues"
+Changelog = "https://github.com/arctop/mw75-streamer/blob/main/CHANGELOG.md"
+Company = "https://arctop.com"
 
 [project.scripts]
 mw75-streamer = "mw75_streamer.main:cli_main"
+mw75-server = "mw75_streamer.server.__main__:run"
 mw75-test-server = "mw75_streamer.testing.__main__:main"
 
-[tool.setuptools]
-packages = ["mw75_streamer", "mw75_streamer.assets", "mw75_streamer.device", "mw75_streamer.data", "mw75_streamer.panel", "mw75_streamer.testing", "mw75_streamer.utils"]
+[dependency-groups]
+dev = [
+    "mypy>=1.17",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.14",
+]
+docs = [
+    "furo>=2024.8.6",
+    "myst-parser>=4.0",
+    "sphinx>=8.0",
+    "sphinx-autodoc-typehints>=2.0",
+]
 
-[tool.setuptools.package-data]
-"mw75_streamer.assets" = ["*.webp", "*.png", "*.jpg", "*.svg"]
-"mw75_streamer.testing" = ["*.html"]
-"mw75_streamer.panel" = ["*.html"]
+[tool.uv]
+default-groups = ["dev"]
 
-# Black code formatter configuration
-[tool.black]
+[tool.hatch.build.targets.wheel]
+packages = ["mw75_streamer"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/mw75_streamer",
+    "/tests",
+    "/examples",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+]
+
+[tool.ruff]
 line-length = 100
-target-version = ['py310', 'py311', 'py312']
-include = '\.pyi?$'
-extend-exclude = '''
-/(
-  # directories
-  \.eggs
-  | \.git
-  | \.hg
-  | \.mypy_cache
-  | \.tox
-  | \.venv
-  | build
-  | dist
-)/
-'''
+target-version = "py311"
+extend-exclude = ["docs", "docs-src/_build"]
 
-# MyPy type checker configuration
+[tool.ruff.format]
+# Markdown code snippets are written for readers, not for PEP 8
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "C4",   # flake8-comprehensions
+    "SIM",  # flake8-simplify
+    "PIE",  # flake8-pie
+    "RUF",  # ruff-specific rules
+]
+ignore = [
+    "E501",    # line length is handled by the formatter
+    "SIM105",  # explicit try/except/pass reads fine and avoids contextlib overhead in hot paths
+]
+allowed-confusables = ["µ", "×", "–"]
+
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
+files = ["mw75_streamer"]
+ignore_missing_imports = true
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
@@ -121,33 +130,32 @@ no_implicit_optional = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 warn_no_return = true
-warn_unreachable = true
 strict_equality = true
 disable_error_code = ["unreachable"]
 
-# Pytest configuration
-[tool.pytest.ini_options]
-minversion = "7.0"
-addopts = "-ra -q --strict-markers"
-testpaths = ["tests"]
-python_files = ["test_*.py", "*_test.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
+[tool.pyright]
+include = ["mw75_streamer"]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+reportMissingImports = false
+reportMissingTypeStubs = false
+reportOptionalMemberAccess = false
+reportAttributeAccessIssue = false
 
-# Coverage configuration
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+testpaths = ["tests"]
+
 [tool.coverage.run]
 source = ["mw75_streamer"]
-omit = [
-    "*/tests/*",
-    "*/testing/*",
-    "*/__main__.py"
-]
+omit = ["*/__main__.py"]
 
 [tool.coverage.report]
-exclude_lines = [
-    "pragma: no cover",
-    "def __repr__",
-    "raise AssertionError",
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
     "raise NotImplementedError",
-    "if __name__ == .__main__.:"
 ]

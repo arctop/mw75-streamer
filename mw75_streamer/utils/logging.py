@@ -4,12 +4,11 @@ Logging utilities for MW75 EEG Streamer
 Provides consistent logging setup and configuration across the application.
 """
 
-import sys
 import logging
-from typing import Optional
+import sys
 
 
-def setup_logging(verbose: bool = False, logger_name: Optional[str] = None) -> logging.Logger:
+def setup_logging(verbose: bool = False, logger_name: str | None = None) -> logging.Logger:
     """
     Setup logging configuration for the MW75 streamer
 

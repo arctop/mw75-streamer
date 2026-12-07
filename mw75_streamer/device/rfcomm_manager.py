@@ -5,7 +5,8 @@ Handles Bluetooth RFCOMM connection and data streaming using macOS IOBluetooth f
 """
 
 import os
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any, Optional
 
 import objc
 from Foundation import NSDate, NSObject, NSRunLoop
@@ -78,10 +79,10 @@ class RFCOMMManager:
         """
         self.device_name = device_name
         self.data_callback = data_callback
-        self.delegate: Optional[RFCOMMDelegate] = None
+        self.delegate: RFCOMMDelegate | None = None
         self.connected = False
         self.should_stop = False
-        self.device_address: Optional[str] = None
+        self.device_address: str | None = None
         self.logger = get_logger(__name__)
 
     def connect(self) -> bool:
@@ -101,7 +102,7 @@ class RFCOMMManager:
         # Create delegate and connect
         return self._establish_connection(target_device)
 
-    def _find_paired_device(self) -> Optional[IOBluetoothDevice]:
+    def _find_paired_device(self) -> IOBluetoothDevice | None:
         """
         Find the paired Bluetooth device matching the device name
 
@@ -180,7 +181,7 @@ class RFCOMMManager:
         try:
             # os.nice is looked up dynamically so type checking this
             # macOS-only module under the Windows platform stays clean
-            nice = getattr(os, "nice")
+            nice = getattr(os, "nice")  # noqa: B009 - keeps the win32 type check clean
             # Set high process priority (niceness = -10, requires sudo for < 0)
             current_nice = nice(0)  # Get current niceness
             try:

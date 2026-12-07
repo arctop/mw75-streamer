@@ -2,9 +2,10 @@
 MW75 EEG Streamer - Entry point for python -m mw75_streamer
 """
 
-from .main import main
 import asyncio
 import sys
+
+from .main import main
 
 if __name__ == "__main__":
     try:

@@ -5,7 +5,7 @@ import socket
 import sys
 import threading
 import time
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable
 
 from ..config import DATA_PACKET_TIMEOUT, RFCOMM_CHANNEL, RFCOMM_CONNECTION_TIMEOUT
 from ..utils.logging import get_logger
@@ -67,9 +67,7 @@ def normalize_bluetooth_address(address: str) -> str:
     normalized = address.strip().strip("()").upper()
     parts = normalized.split(":")
     if len(parts) != 6 or any(len(part) != 2 for part in parts):
-        raise ValueError(
-            "Invalid Bluetooth address " f"{address!r}; expected bare AA:BB:CC:DD:EE:FF"
-        )
+        raise ValueError(f"Invalid Bluetooth address {address!r}; expected bare AA:BB:CC:DD:EE:FF")
     try:
         bytes(int(part, 16) for part in parts)
     except ValueError as error:
@@ -89,10 +87,10 @@ class RFCOMMManager:
         self.device_name = device_name
         self.data_callback = data_callback
         self.connected = False
-        self.device_address: Optional[str] = None
-        self.stream_error: Optional[str] = None
+        self.device_address: str | None = None
+        self.stream_error: str | None = None
         self.logger = get_logger(__name__)
-        self._socket: Optional[socket.socket] = None
+        self._socket: socket.socket | None = None
         self._stop_event = threading.Event()
         self._state_lock = threading.Lock()
 
@@ -122,7 +120,7 @@ class RFCOMMManager:
 
     def _connect_to_address(self, address: str) -> bool:
         """Open the EEG RFCOMM channel to one candidate address."""
-        rfcomm: Optional[socket.socket] = None
+        rfcomm: socket.socket | None = None
         try:
             family = getattr(socket, "AF_BLUETOOTH", None)
             protocol = getattr(socket, "BTPROTO_RFCOMM", None)
@@ -157,7 +155,7 @@ class RFCOMMManager:
         )
         return True
 
-    def _find_paired_device_addresses(self) -> List[str]:
+    def _find_paired_device_addresses(self) -> list[str]:
         """Return candidate Classic Bluetooth addresses for matching paired devices.
 
         Candidates are ordered connected first, then authenticated, so a stale
@@ -202,12 +200,11 @@ class RFCOMMManager:
         if not handle:
             error_code = getattr(ctypes, "get_last_error", lambda: 0)()
             self.logger.error(
-                "No paired Classic Bluetooth devices were available "
-                f"(Windows error {error_code})"
+                f"No paired Classic Bluetooth devices were available (Windows error {error_code})"
             )
             return []
 
-        candidates: List[Tuple[bool, bool, str, str]] = []
+        candidates: list[tuple[bool, bool, str, str]] = []
         try:
             while True:
                 name = info.szName
@@ -305,8 +302,7 @@ class RFCOMMManager:
                 idle_time = time.monotonic() - last_data_time
                 if idle_time > DATA_PACKET_TIMEOUT:
                     self._record_stream_failure(
-                        f"No data received for {idle_time:.1f}s "
-                        f"(threshold {DATA_PACKET_TIMEOUT}s)"
+                        f"No data received for {idle_time:.1f}s (threshold {DATA_PACKET_TIMEOUT}s)"
                     )
                     break
                 continue

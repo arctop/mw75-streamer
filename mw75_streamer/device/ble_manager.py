@@ -6,26 +6,27 @@ for the MW75 Neuro headphones.
 """
 
 import asyncio
-from typing import Optional, Any
+from typing import Any
+
 from bleak import BleakClient, BleakScanner
 
 from ..config import (
-    MW75_COMMAND_CHAR,
-    MW75_STATUS_CHAR,
-    ENABLE_EEG_CMD,
-    ENABLE_RAW_MODE_CMD,
-    DISABLE_EEG_CMD,
-    DISABLE_RAW_MODE_CMD,
     BATTERY_CMD,
     BLE_ACTIVATION_DELAY,
+    BLE_BATTERY_COMMAND,
     BLE_COMMAND_DELAY,
     BLE_DISCOVERY_TIMEOUT,
-    MW75_DEVICE_NAME_PATTERN,
-    BLE_SUCCESS_CODE,
     BLE_EEG_COMMAND,
     BLE_RAW_MODE_COMMAND,
+    BLE_SUCCESS_CODE,
     BLE_UNKNOWN_E0_COMMAND,
-    BLE_BATTERY_COMMAND,
+    DISABLE_EEG_CMD,
+    DISABLE_RAW_MODE_CMD,
+    ENABLE_EEG_CMD,
+    ENABLE_RAW_MODE_CMD,
+    MW75_COMMAND_CHAR,
+    MW75_DEVICE_NAME_PATTERN,
+    MW75_STATUS_CHAR,
 )
 from ..utils.logging import get_logger
 
@@ -34,12 +35,12 @@ class BLEManager:
     """Manages BLE connection and MW75 activation sequence"""
 
     def __init__(self) -> None:
-        self.client: Optional[BleakClient] = None
-        self.device_name: Optional[str] = None
-        self.battery_level: Optional[int] = None
+        self.client: BleakClient | None = None
+        self.device_name: str | None = None
+        self.battery_level: int | None = None
         self.logger = get_logger(__name__)
 
-    async def discover_and_activate(self) -> Optional[str]:
+    async def discover_and_activate(self) -> str | None:
         """
         Discover MW75 device and execute activation sequence
 

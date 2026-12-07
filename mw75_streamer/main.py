@@ -11,8 +11,9 @@ import os
 import sys
 import time
 import webbrowser
+from collections.abc import Callable
 from logging import Logger
-from typing import TYPE_CHECKING, Any, Callable, List, Optional
+from typing import TYPE_CHECKING, Any
 
 from .data.packet_processor import PacketProcessor
 from .utils.logging import get_logger, setup_logging
@@ -27,10 +28,8 @@ if TYPE_CHECKING:
         MW75Device = Any  # type: ignore
 
 # Runtime platform detection
-if sys.platform == "darwin":
-    from .device.mw75_device import MW75Device as _MW75Device  # noqa: F401
-elif sys.platform == "win32":
-    from .device.mw75_device import MW75Device as _MW75Device  # noqa: F401
+if sys.platform == "darwin" or sys.platform == "win32":
+    from .device.mw75_device import MW75Device as _MW75Device
 else:
     _MW75Device = None
 
@@ -48,15 +47,15 @@ class MW75Streamer:
 
     def __init__(
         self,
-        csv_file: Optional[str] = None,
-        extra_file: Optional[str] = None,
-        websocket_url: Optional[str] = None,
-        lsl_stream_name: Optional[str] = None,
-        panel_server: Optional[PanelServer] = None,
-        verbose: Optional[bool] = False,
-        eeg_callback: Optional[Callable[[EEGPacket], None]] = None,
-        raw_data_callback: Optional[Callable[[bytes], None]] = None,
-        other_event_callback: Optional[Callable[[bytes], None]] = None,
+        csv_file: str | None = None,
+        extra_file: str | None = None,
+        websocket_url: str | None = None,
+        lsl_stream_name: str | None = None,
+        panel_server: PanelServer | None = None,
+        verbose: bool | None = False,
+        eeg_callback: Callable[[EEGPacket], None] | None = None,
+        raw_data_callback: Callable[[bytes], None] | None = None,
+        other_event_callback: Callable[[bytes], None] | None = None,
         use_mock: bool = False,
     ):
         """
@@ -107,14 +106,14 @@ class MW75Streamer:
 
         # Panel server relay and runtime stats
         self.panel_server = panel_server
-        self.last_counter: Optional[int] = None
+        self.last_counter: int | None = None
         self.dropped_packets: int = 0
-        self._rate_times: List[float] = []
+        self._rate_times: list[float] = []
         self._last_stats_emit: float = 0.0
 
         # Store mock flag
         self.use_mock = use_mock
-        self.mock_rfcomm_manager: Optional[MockRFCOMMManager] = None
+        self.mock_rfcomm_manager: MockRFCOMMManager | None = None
 
         # Initialize device with data callback
         if use_mock:
@@ -454,8 +453,8 @@ async def main() -> None:
         return
 
     # Optional panel server for browser dashboard
-    panel_server: Optional[PanelServer] = None
-    ws_log_handler: Optional[WebSocketLogHandler] = None
+    panel_server: PanelServer | None = None
+    ws_log_handler: WebSocketLogHandler | None = None
 
     if getattr(args, "browser", False):
         try:

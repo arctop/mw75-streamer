@@ -4,9 +4,9 @@ MW75 Utilities
 Utility modules for logging and other common functionality.
 """
 
-from .logging import setup_logging, get_logger
+from .logging import get_logger, setup_logging
 
 __all__ = [
-    "setup_logging",
     "get_logger",
+    "setup_logging",
 ]

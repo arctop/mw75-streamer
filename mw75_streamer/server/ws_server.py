@@ -15,7 +15,7 @@ import sys
 import time
 import uuid
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any
 
 # WebSocket imports with fallback
 try:
@@ -126,39 +126,39 @@ class MW75WebSocketServer:
 
         # Client management - support multiple clients
         self.clients: set[WebSocketServerProtocol] = set()
-        self.controlling_client: Optional[WebSocketServerProtocol] = None
+        self.controlling_client: WebSocketServerProtocol | None = None
         self.client_lock = asyncio.Lock()
-        self.client_log_level: Optional[str] = None
+        self.client_log_level: str | None = None
         self.client_heartbeats: dict[WebSocketServerProtocol, asyncio.Task] = {}
 
         # Device management
-        self.device: Optional[MW75Device] = None
+        self.device: MW75Device | None = None
         self.device_state = DeviceState.IDLE
-        self.device_address: Optional[str] = None
-        self.packet_processor: Optional[PacketProcessor] = None
+        self.device_address: str | None = None
+        self.packet_processor: PacketProcessor | None = None
 
         # Auto-reconnect
         self.auto_reconnect_enabled = False
-        self.reconnect_task: Optional[asyncio.Task] = None
+        self.reconnect_task: asyncio.Task | None = None
 
         # Heartbeat
         self.heartbeat_interval = 30.0  # seconds
 
         # Data streaming health monitoring
-        self.last_packet_time: Optional[float] = None
-        self.data_timeout_task: Optional[asyncio.Task] = None
+        self.last_packet_time: float | None = None
+        self.data_timeout_task: asyncio.Task | None = None
 
         # Device connection task
-        self.device_connection_task: Optional[asyncio.Task] = None
+        self.device_connection_task: asyncio.Task | None = None
 
         # Logging handler
-        self.log_handler: Optional[WebSocketLogHandler] = None
+        self.log_handler: WebSocketLogHandler | None = None
 
         # Server state
-        self._server: Optional[Any] = None
+        self._server: Any | None = None
 
         # Event loop reference for thread-safe task scheduling
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     async def start(self) -> None:
         """Start the WebSocket server"""
@@ -232,10 +232,7 @@ class MW75WebSocketServer:
             async for message in websocket:
                 try:
                     # Handle both str and bytes messages
-                    if isinstance(message, bytes):
-                        message_str = message.decode("utf-8")
-                    else:
-                        message_str = message
+                    message_str = message.decode("utf-8") if isinstance(message, bytes) else message
                     await self._process_client_message(message_str, websocket)
                 except Exception as e:
                     self.logger.error(f"Error processing message: {e}")
@@ -260,7 +257,7 @@ class MW75WebSocketServer:
             await self._cleanup_client(websocket)
 
     @staticmethod
-    async def _cancel_task(task: Optional[asyncio.Task]) -> None:
+    async def _cancel_task(task: asyncio.Task | None) -> None:
         """Cancel an asyncio task gracefully"""
         if task and not task.done():
             task.cancel()
@@ -418,8 +415,8 @@ class MW75WebSocketServer:
 
     async def _handle_connect_command(
         self,
-        data: Dict[str, Any],
-        request_id: Optional[str],
+        data: dict[str, Any],
+        request_id: str | None,
         websocket: WebSocketServerProtocol,
     ) -> None:
         """Handle connect command from client"""
@@ -505,8 +502,8 @@ class MW75WebSocketServer:
 
     async def _handle_disconnect_command(
         self,
-        _data: Dict[str, Any],
-        request_id: Optional[str],
+        _data: dict[str, Any],
+        request_id: str | None,
         websocket: WebSocketServerProtocol,
     ) -> None:
         """Handle disconnect command from client"""
@@ -557,8 +554,8 @@ class MW75WebSocketServer:
 
     async def _handle_status_command(
         self,
-        _data: Dict[str, Any],
-        request_id: Optional[str],
+        _data: dict[str, Any],
+        request_id: str | None,
         websocket: WebSocketServerProtocol,
     ) -> None:
         """Handle status command from client"""
@@ -580,7 +577,7 @@ class MW75WebSocketServer:
         )
 
     async def _handle_ping_command(
-        self, request_id: Optional[str], websocket: WebSocketServerProtocol
+        self, request_id: str | None, websocket: WebSocketServerProtocol
     ) -> None:
         """Handle ping command from client"""
         await self._send_to_client(
@@ -592,8 +589,8 @@ class MW75WebSocketServer:
 
     async def _handle_broadcast_command(
         self,
-        data: Dict[str, Any],
-        request_id: Optional[str],
+        data: dict[str, Any],
+        request_id: str | None,
         websocket: WebSocketServerProtocol,
     ) -> None:
         """Handle broadcast message from client - forward to all other clients"""
@@ -812,7 +809,7 @@ class MW75WebSocketServer:
     async def _mock_device_connection_task(self) -> None:
         """Background task for mock device connection (simplified flow)"""
         connection_successful = False
-        mock_rfcomm_manager: Optional[MockRFCOMMManager] = None
+        mock_rfcomm_manager: MockRFCOMMManager | None = None
 
         try:
             # Skip BLE entirely for mock device
@@ -1072,7 +1069,6 @@ class MW75WebSocketServer:
         Currently not forwarding other events to client.
         TODO: Consider forwarding device status events if needed in the future.
         """
-        pass
 
     async def _heartbeat_loop(self, websocket: WebSocketServerProtocol) -> None:
         """Heartbeat loop to keep connection alive for a specific client"""
@@ -1226,8 +1222,8 @@ class MW75WebSocketServer:
         self,
         websocket: WebSocketServerProtocol,
         msg_type: str,
-        data: Dict[str, Any],
-        request_id: Optional[str] = None,
+        data: dict[str, Any],
+        request_id: str | None = None,
     ) -> None:
         """Send message to a specific client"""
         try:
@@ -1251,9 +1247,9 @@ class MW75WebSocketServer:
     async def _broadcast_message(
         self,
         msg_type: str,
-        data: Dict[str, Any],
-        request_id: Optional[str] = None,
-        exclude: Optional[WebSocketServerProtocol] = None,
+        data: dict[str, Any],
+        request_id: str | None = None,
+        exclude: WebSocketServerProtocol | None = None,
     ) -> None:
         """Broadcast message to all connected clients, optionally excluding one"""
         message = {
@@ -1286,7 +1282,7 @@ class MW75WebSocketServer:
             except Exception as e:
                 self.logger.error(f"Error cleaning up dead client: {e}")
 
-    def _get_battery_level(self) -> Optional[int]:
+    def _get_battery_level(self) -> int | None:
         """Get current battery level from device"""
         if self.use_mock:
             return 84

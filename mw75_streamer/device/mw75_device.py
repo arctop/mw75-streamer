@@ -8,7 +8,8 @@ Coordinates BLE activation and RFCOMM data streaming.
 import asyncio
 import signal
 import sys
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 from ..utils.logging import get_logger
 from .ble_manager import BLEManager
@@ -39,8 +40,8 @@ class MW75Device:
         """
         self.data_callback = data_callback
         self.ble_manager = BLEManager()
-        self.rfcomm_manager: Optional[RFCOMMManager] = None
-        self.device_address: Optional[str] = None
+        self.rfcomm_manager: RFCOMMManager | None = None
+        self.device_address: str | None = None
         self.should_stop = False
         self.logger = get_logger(__name__)
 

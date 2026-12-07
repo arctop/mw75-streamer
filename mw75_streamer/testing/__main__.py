@@ -4,13 +4,12 @@ MW75 Testing Tools - Main Entry Point
 Simple command-line interface for running WebSocket test servers.
 """
 
-import sys
-import asyncio
 import argparse
-from typing import Union
+import asyncio
+import sys
 
+from ..utils.logging import get_logger, setup_logging
 from .websocket_server import SimpleWebSocketServer, WebSocketTestServer
-from ..utils.logging import setup_logging, get_logger
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -54,7 +53,7 @@ async def run_server(args: argparse.Namespace) -> bool:
     logger = get_logger(__name__)
 
     try:
-        server: Union[SimpleWebSocketServer, WebSocketTestServer]
+        server: SimpleWebSocketServer | WebSocketTestServer
         if args.advanced:
             logger.info("Starting advanced WebSocket test server...")
             server = WebSocketTestServer(host=args.host, port=args.port, verbose=args.verbose)

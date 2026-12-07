@@ -4,18 +4,18 @@ Packet Processor for MW75 EEG Data
 Handles parsing, validation, and processing of MW75 EEG data packets.
 """
 
-import time
 import struct
-from typing import Optional, Tuple, Callable, List
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..config import (
+    CHECKSUM_ERROR_REPORT_INTERVAL,
     EEG_EVENT_ID,
-    PACKET_SIZE,
-    SYNC_BYTE,
     EEG_SCALING_FACTOR,
     NUM_EEG_CHANNELS,
-    CHECKSUM_ERROR_REPORT_INTERVAL,
+    PACKET_SIZE,
+    SYNC_BYTE,
 )
 from ..utils.logging import get_logger
 
@@ -29,7 +29,7 @@ class EEGPacket:
     counter: int
     ref: float
     drl: float
-    channels: List[float]
+    channels: list[float]
     feature_status: int
     checksum_valid: bool
 
@@ -57,7 +57,7 @@ class PacketProcessor:
         self.verbose = verbose
         self.buffer = bytearray()  # Continuous buffer across RFCOMM chunks
 
-    def validate_checksum(self, packet: bytes) -> Tuple[bool, int, int]:
+    def validate_checksum(self, packet: bytes) -> tuple[bool, int, int]:
         """
         Validate MW75 packet checksum
 
@@ -81,7 +81,7 @@ class PacketProcessor:
 
         return is_valid, calculated_checksum, received_checksum
 
-    def parse_eeg_packet(self, packet: bytes) -> Optional[EEGPacket]:
+    def parse_eeg_packet(self, packet: bytes) -> EEGPacket | None:
         """
         Parse a 63-byte EEG packet into structured data
 
@@ -160,7 +160,7 @@ class PacketProcessor:
         self,
         data: bytes,
         eeg_callback: Callable[[EEGPacket], None],
-        other_event_callback: Optional[Callable[[bytes], None]] = None,
+        other_event_callback: Callable[[bytes], None] | None = None,
     ) -> None:
         """
         Process data buffer and extract packets using continuous buffering

@@ -4,11 +4,11 @@ Data Streamers for MW75 EEG Data
 Handles output of EEG data to various destinations: CSV files, WebSocket, and stdout.
 """
 
-import time
 import json
 import threading
+import time
 from pathlib import Path
-from typing import Optional, Any
+from typing import Any
 
 # WebSocket imports with fallback
 try:
@@ -28,15 +28,15 @@ except (ImportError, RuntimeError):
     LSL_AVAILABLE = False
     pylsl = None
 
-from .packet_processor import EEGPacket
 from ..config import EEG_CSV_HEADER, EXTRA_CSV_HEADER, NUM_EEG_CHANNELS
 from ..utils.logging import get_logger
+from .packet_processor import EEGPacket
 
 
 class CSVWriter:
     """Handles CSV file output for EEG data and other events"""
 
-    def __init__(self, eeg_path: Optional[str] = None, extra_path: Optional[str] = None):
+    def __init__(self, eeg_path: str | None = None, extra_path: str | None = None):
         """
         Initialize CSV writer
 
@@ -44,8 +44,8 @@ class CSVWriter:
             eeg_path: Path for EEG data CSV file (Event ID 239)
             extra_path: Path for other events CSV file
         """
-        self.eeg_file: Optional[Any] = None
-        self.extra_file: Optional[Any] = None
+        self.eeg_file: Any | None = None
+        self.extra_file: Any | None = None
         self.eeg_path = eeg_path
         self.extra_path = extra_path
         self.logger = get_logger(__name__)
@@ -63,13 +63,13 @@ class CSVWriter:
         try:
             if self.eeg_path:
                 Path(self.eeg_path).parent.mkdir(parents=True, exist_ok=True)
-                self.eeg_file = open(self.eeg_path, "w")
+                self.eeg_file = open(self.eeg_path, "w")  # noqa: SIM115 - kept open while streaming
                 self.eeg_file.write(EEG_CSV_HEADER + "\n")
                 self.eeg_file.flush()
 
             if self.extra_path:
                 Path(self.extra_path).parent.mkdir(parents=True, exist_ok=True)
-                self.extra_file = open(self.extra_path, "w")
+                self.extra_file = open(self.extra_path, "w")  # noqa: SIM115 - kept open while streaming
                 self.extra_file.write(EXTRA_CSV_HEADER + "\n")
                 self.extra_file.flush()
 
@@ -184,7 +184,7 @@ class CSVWriter:
 class WebSocketStreamer:
     """Handles real-time WebSocket streaming of EEG data"""
 
-    def __init__(self, url: Optional[str] = None):
+    def __init__(self, url: str | None = None):
         """
         Initialize WebSocket streamer
 
@@ -192,7 +192,7 @@ class WebSocketStreamer:
             url: WebSocket URL to connect to
         """
         self.url = url
-        self.client: Optional[Any] = None
+        self.client: Any | None = None
         self.connected = False
         self.logger = get_logger(__name__)
 
@@ -359,7 +359,7 @@ class LSLStreamer:
         """
         self.stream_name = stream_name
         self.stream_type = stream_type
-        self.outlet: Optional[Any] = None
+        self.outlet: Any | None = None
         self.logger = get_logger(__name__)
         self.available = LSL_AVAILABLE
 
@@ -455,7 +455,7 @@ class LSLStreamer:
 
         try:
             # Prepare data: [REF, DRL, Ch1, Ch2, ..., Ch12]
-            sample = [packet.ref, packet.drl] + packet.channels
+            sample = [packet.ref, packet.drl, *packet.channels]
 
             # Send sample with timestamp
             # LSL uses pylsl.local_clock() for high-precision timing

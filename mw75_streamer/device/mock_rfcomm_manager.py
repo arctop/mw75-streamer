@@ -9,7 +9,7 @@ import random
 import struct
 import threading
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from ..config import EEG_EVENT_ID, NUM_EEG_CHANNELS, PACKET_SIZE, SYNC_BYTE
 from ..utils.logging import get_logger
@@ -89,7 +89,7 @@ class MockRFCOMMManager:
         self.should_stop = False
         self.counter = 0
         self.device_address = "00:00:00:00:00:00"
-        self.streaming_thread: Optional[threading.Thread] = None
+        self.streaming_thread: threading.Thread | None = None
         self.logger = get_logger(__name__)
 
     def connect(self) -> bool:
@@ -133,7 +133,7 @@ class MockRFCOMMManager:
                 elapsed = time.perf_counter() - start_time
                 actual_rate = packet_count / elapsed
                 self.logger.debug(
-                    f"Mock streaming: {packet_count} packets, " f"actual rate: {actual_rate:.1f} Hz"
+                    f"Mock streaming: {packet_count} packets, actual rate: {actual_rate:.1f} Hz"
                 )
 
             # Sleep for remainder of interval

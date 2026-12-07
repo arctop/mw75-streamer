@@ -5,26 +5,25 @@ Modules for handling MW75 device connections, BLE activation, and RFCOMM streami
 """
 
 import sys
-from typing import List
 
 if sys.platform == "darwin":
-    from .ble_manager import BLEManager  # noqa: F401
-    from .rfcomm_manager import RFCOMMManager, RFCOMMDelegate  # noqa: F401
-    from .mw75_device import MW75Device  # noqa: F401
+    from .ble_manager import BLEManager
+    from .mw75_device import MW75Device
+    from .rfcomm_manager import RFCOMMDelegate, RFCOMMManager
 
-    __all__: List[str] = [
+    __all__: list[str] = [
         "BLEManager",
-        "RFCOMMManager",
-        "RFCOMMDelegate",
         "MW75Device",
+        "RFCOMMDelegate",
+        "RFCOMMManager",
     ]
 elif sys.platform == "win32":
-    from .ble_manager import BLEManager  # noqa: F401
-    from .windows_rfcomm_manager import RFCOMMManager  # noqa: F401
-    from .mw75_device import MW75Device  # noqa: F401
+    from .ble_manager import BLEManager
+    from .mw75_device import MW75Device
+    from .windows_rfcomm_manager import RFCOMMManager
 
     RFCOMMDelegate = None
-    __all__ = ["BLEManager", "RFCOMMManager", "MW75Device"]
+    __all__ = ["BLEManager", "MW75Device", "RFCOMMManager"]
 else:
     # On unsupported platforms, these will be None
     BLEManager = None
@@ -32,4 +31,4 @@ else:
     RFCOMMDelegate = None
     MW75Device = None
 
-    __all__: List[str] = []
+    __all__: list[str] = []
