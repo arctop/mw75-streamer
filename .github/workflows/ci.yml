@@ -78,10 +78,15 @@ jobs:
         run: uv run pytest --cov --cov-report=term
 
       - name: Command-line entry points
+        # bash stops at the first failing command on every OS (PowerShell
+        # would only check the last one)
+        shell: bash
         run: |
           uv run mw75-streamer --version
           uv run mw75-streamer --help
+          uv run mw75-server --version
           uv run mw75-server --help
+          uv run mw75-test-server --version
           uv run mw75-test-server --help
           uv run python -m mw75_streamer --help
           uv run python -m mw75_streamer.server --help
@@ -128,6 +133,7 @@ jobs:
           uv pip install --python /tmp/wheel-env/bin/python dist/*.whl
           /tmp/wheel-env/bin/mw75-streamer --version
           /tmp/wheel-env/bin/python -c "import mw75_streamer.server, mw75_streamer.panel"
+          /tmp/wheel-env/bin/python -c "from mw75_streamer.web import dashboard_html; assert b'mw75-ws-path' in dashboard_html()"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

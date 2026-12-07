@@ -1,0 +1,1233 @@
+<!DOCTYPE html>
+<!--
+  MW75 Neuro Dashboard (mw75_streamer/web/dashboard.html): self-contained, inline
+  CSS and JS; the only connection it opens is the WebSocket below.
+
+  Open it from its server: http://localhost:8090/ for mw75-streamer --browser,
+  http://localhost:8080/ for mw75-server and mw75-test-server --advanced. It then
+  connects to the WebSocket on the same host:port, at the path in the
+  "mw75-ws-path" meta tag (default /ws; servers may rewrite it), and retries
+  after 1, 2, 5, then every 5 s; ?ws=ws://host:port/path overrides the URL.
+  Opened from a file, it waits for Connect and can reach only an mw75-server
+  started with --allow-origin null (file:// pages connect with Origin "null").
+
+  Frames: bare eeg_data, stats, log and device objects (streamer), bare eeg_data
+  (test sink) or {"id","type","data"} envelopes (control server, which also
+  takes status, connect and disconnect commands). Values are uV; lead-off
+  (8388607 x 0.023842 = 200001.168 uV) is drawn as a gap.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="mw75-ws-path" content="/ws">
+<title>MW75 Neuro Dashboard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236d5fd8'/%3E%3Cpath d='M5 17h4l2-5 3 9 3-12 3 10 2-5 2 3h3' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script>
+  // Apply the saved or system color theme before first paint.
+  try { var mw75Theme = JSON.parse(localStorage.getItem('mw75.dashboard.v1') || '{}').theme; } catch (e) { /* storage unavailable */ }
+  document.documentElement.dataset.theme = mw75Theme === 'dark' || (mw75Theme !== 'light' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+</script>
+<style>
+:root{color-scheme:light;
+  --bg:#f3f4f7;--panel:#fff;--panel2:#f8f9fb;--line:rgba(16,22,44,.1);--line2:rgba(16,22,44,.19);--text:#151925;--muted:#596074;
+  --accent:#5a4fcf;--on-accent:#fff;--grad:linear-gradient(120deg,#667eea,#764ba2);--shadow:0 1px 2px rgba(16,22,44,.05);
+  --plot:#fff;--grid:rgba(16,22,44,.065);--grid2:rgba(16,22,44,.14);--trace:#262c5c;--cursor:rgba(90,79,207,.6);--band:rgba(102,126,234,.075);
+  --good:#0aac23;--warn:#f2a600;--bad:#dc3c3d;--off:#a3a8b5;--warn-t:#8a5700;--bad-t:#b42526;
+  --c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root[data-theme=dark]{color-scheme:dark;
+  --bg:#0a0c11;--panel:#11141b;--panel2:#161a23;--line:rgba(255,255,255,.075);--line2:rgba(255,255,255,.16);--text:#e6e8ef;--muted:#9aa0b1;
+  --accent:#a59cff;--on-accent:#14122a;--shadow:none;
+  --plot:#0d1016;--grid:rgba(255,255,255,.05);--grid2:rgba(255,255,255,.11);--trace:#c9ccff;--cursor:rgba(165,156,255,.65);--band:rgba(165,156,255,.065);
+  --good:#2fbf45;--warn:#fbb315;--bad:#eb6263;--off:#5f6577;--warn-t:#fbb315;--bad-t:#f08384;
+  --c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html{background:var(--bg);color:var(--text);font:14px/1.45 var(--sans);-webkit-text-size-adjust:100%}
+body{display:flex;flex-direction:column;min-height:100vh;margin:0}
+body::before{content:"";height:3px;background:var(--grad)}
+a{color:var(--accent)}
+h1,h2,h3,p,dl,dd{margin:0}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wrap{display:grid;gap:14px;width:100%;max-width:1480px;margin:0 auto;padding:18px 22px 28px}
+.k,dt,.ct-h,.bands thead th{font:600 10.5px/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.mono,.chip,.lg{font-family:var(--mono)}
+.v,dd,.ct-v,.ct-r,.bands,.lg,.detail{font-variant-numeric:tabular-nums}
+dd,.c,.ct-v,.ct-r,.lg-s{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.hint,.detail,.c,.ct-r,.ctl-msg,.live{font-size:12.5px;color:var(--muted)}
+.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 20px}
+.brand,.top-r,.state,.pill,.btn,.field,.chip{display:inline-flex;align-items:center;gap:8px}
+.brand{gap:12px}
+.top-r{flex-wrap:wrap}
+.mark{flex:none;width:38px;height:38px;border-radius:10px;box-shadow:0 2px 12px rgba(102,126,234,.35)}
+h1{font-size:20px;font-weight:650;line-height:1.2;letter-spacing:-.015em}
+.pill,.btn,.chip,input[type=text],select{height:32px;padding:0 12px;border:1px solid var(--line2);border-radius:8px;background:var(--panel);font-size:13px}
+.pill,.btn,.chip{font-weight:600;white-space:nowrap}
+.pill,.chip{border-radius:999px}
+input[type=text],select{padding:0 8px}
+.dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--off)}
+[data-tone=ok] .dot{background:var(--good);box-shadow:0 0 0 3px color-mix(in srgb,var(--good) 22%,transparent)}
+[data-tone=warn] .dot,[data-tone=wait] .dot{background:var(--warn)}
+[data-tone=bad] .dot{background:var(--bad)}
+[data-tone=wait] .dot{animation:pulse 1.1s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.3}}
+.btn,.chip,select{cursor:pointer;transition:background-color .15s,border-color .15s}
+.btn:hover:not(:disabled),.chip:hover{border-color:var(--muted);background:var(--panel2)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary,.btn.primary:hover:not(:disabled){border-color:var(--accent);background:var(--accent);color:var(--on-accent)}
+.btn[aria-pressed=true],.btn[aria-pressed=true]:hover:not(:disabled){border-color:var(--text);background:var(--text);color:var(--bg)}
+.btn.small,.chip{height:26px;padding:0 9px;font-size:12px}
+.chip{padding:0 10px 0 8px;font-size:11.5px}
+.chip[aria-pressed=false]{border-style:dashed;background:transparent;color:var(--muted)}
+.chip[aria-pressed=false] .sw{opacity:.3}
+input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--accent)}
+.field{font-size:13px;color:var(--muted);white-space:nowrap}
+.field select{color:var(--text)}
+.card{min-width:0;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--shadow)}
+.card-h,.ctl-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:11px 16px}
+.card-h{border-bottom:1px solid var(--line)}
+.strip,.readouts{display:flex;flex-wrap:wrap}
+.readouts{flex:1 1 560px}
+.readouts>div{min-width:0;padding:11px 18px;border-right:1px solid var(--line)}
+dt{margin-bottom:5px}
+dd{max-width:260px;font-weight:600}
+.link{display:flex;flex:1 1 380px;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:10px 14px}
+.link input{flex:1 1 220px;min-width:0;max-width:330px;font-family:var(--mono);font-size:12.5px}
+.detail{flex-basis:100%;text-align:right}
+.detail:empty,.ctl-msg:empty,.plot-msg:empty{display:none}
+.ctl{border-left:3px solid var(--accent)}
+.note{margin-left:auto;font-size:13px;font-weight:600}
+.ctl-msg{padding:0 16px 12px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1px;overflow:hidden;border:1px solid var(--line);border-radius:10px;background:var(--line);box-shadow:var(--shadow)}
+.tile{min-width:0;padding:13px 18px 14px;background:var(--panel)}
+.v{margin:7px 0 3px;font-size:27px;font-weight:300;line-height:1.15;letter-spacing:-.02em;white-space:nowrap}
+.u{margin-left:5px;font-size:13px;font-weight:500;letter-spacing:0;color:var(--muted)}
+.chgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,.2fr);gap:14px;padding:14px 16px 16px}
+.chs,.refs{display:grid;gap:1px;overflow:hidden;border:1px solid var(--line);border-radius:8px;background:var(--line)}
+.chs{grid-template-columns:repeat(6,minmax(0,1fr))}
+.ct{min-width:0;padding:9px 12px 10px;background:var(--panel)}
+.ct-h{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.ct-v{margin:6px 0 2px;font-size:19px}
+.ct-v .u{margin-left:4px;font-size:11px}
+.ct-r{font-size:11.5px}
+.ct[data-state=missing] .ct-v{color:var(--muted)}
+.ct[data-state=leadoff]{background:color-mix(in srgb,var(--warn) 11%,var(--panel))}
+.ct[data-state=leadoff] .ct-v{padding:3px 0 2px;font-size:15px;font-weight:650;color:var(--warn-t)}
+.ct[data-state=leadoff] .ct-v::before{content:"▲ ";font-size:.8em}
+.ct:not([data-state=ok]) .u{display:none}
+.sw{display:inline-block;flex:none;width:16px;height:2px;border-radius:1px;background:var(--c);vertical-align:middle}
+.sw.dash{background:repeating-linear-gradient(90deg,var(--c) 0 5px,transparent 5px 8px)}
+.viz{overflow:hidden}
+.viz-h{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 12px;padding:0 12px 0 6px;border-bottom:1px solid var(--line)}
+.tab{position:relative;padding:13px 14px 12px;border:0;background:none;font-size:14px;font-weight:600;color:var(--muted);cursor:pointer}
+.tab:hover,.tab[aria-selected=true]{color:var(--text)}
+.tab[aria-selected=true]::after{content:"";position:absolute;right:10px;bottom:0;left:10px;height:2px;border-radius:2px;background:var(--grad)}
+.tab:focus-visible{border-radius:10px;outline-offset:-4px}
+.viz-act{display:flex;align-items:center;gap:8px;margin-left:auto;padding:8px 0}
+.live{margin-right:4px;font-weight:600}
+.chips,.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.toolbar{gap:8px 20px;padding:9px 14px;background:var(--panel2)}
+.plot{position:relative;background:var(--plot)}
+canvas{display:block;width:100%;height:240px;touch-action:pan-y}
+.plot-msg{position:absolute;inset:0 0 22px 96px;display:grid;place-items:center;padding:12px;font-size:13px;text-align:center;color:var(--muted);pointer-events:none}
+#spec-msg{inset:26px 14px 30px 48px}
+.table-wrap{overflow-x:auto}
+.bands{width:100%;border-collapse:collapse;font-size:12.5px}
+.bands caption{padding:14px 16px 8px;text-align:left;color:var(--muted)}
+.bands th,.bands td{padding:6px 14px;border-top:1px solid var(--line);text-align:right;white-space:nowrap}
+.bands small{display:block;font:400 10.5px var(--sans);letter-spacing:0;text-transform:none}
+.bands tbody th{font:600 11.5px var(--mono)}
+.bands th:first-child{text-align:left}
+.bands .sw{margin-right:8px}
+.log-list{height:280px;min-height:120px;overflow:auto;padding:6px 0;resize:vertical;font-size:12px;line-height:1.6}
+.log-list:focus-visible{outline-offset:-3px}
+.lg{display:grid;grid-template-columns:auto auto minmax(90px,200px) 1fr;align-items:baseline;gap:12px;padding:1px 16px}
+.lg:hover{background:var(--panel2)}
+.lg>:first-child,.lg-s,.b0{color:var(--muted)}
+.lg-b{min-width:64px;padding:0 5px;border:1px solid currentColor;border-radius:4px;font-size:9.5px;font-weight:700;line-height:1.5;letter-spacing:.06em;text-align:center}
+.b1{color:var(--accent)}
+.b2{background:color-mix(in srgb,var(--warn) 12%,transparent);color:var(--warn-t)}
+.b3{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad-t)}
+.lg-m{white-space:pre-wrap;overflow-wrap:anywhere}
+.log-list[data-min="1"] .lg[data-l="0"],.log-list[data-min="2"] .lg:is([data-l="0"],[data-l="1"]),.log-list[data-min="3"] .lg:not([data-l="3"]){display:none}
+.toasts{position:fixed;right:16px;bottom:16px;z-index:30;display:grid;gap:8px;width:min(380px,calc(100vw - 32px))}
+.toast{display:flex;align-items:flex-start;gap:10px;padding:11px 12px 11px 14px;border:1px solid var(--line2);border-left:3px solid var(--bad);border-radius:8px;background:var(--panel);box-shadow:0 8px 28px rgba(0,0,0,.2);animation:rise .2s ease-out both}
+.toast>div{display:grid;flex:1;gap:2px;min-width:0;font-size:13px;overflow-wrap:anywhere}
+.toast span{color:var(--muted)}
+.toast button{padding:2px 6px;border:0;background:none;font-size:18px;line-height:1;color:var(--muted);cursor:pointer}
+.foot{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 10px;margin-top:auto;padding:18px 22px 24px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+.foot a{font-weight:600;text-decoration:none}
+.foot a:hover{text-decoration:underline}
+@keyframes rise{from{opacity:0;transform:translateY(5px)}}
+.wrap>*{animation:rise .5s cubic-bezier(.2,.7,.3,1) both}
+.wrap>:nth-child(n+4){animation-delay:90ms}
+@media (max-width:1100px){.chgrid{grid-template-columns:1fr}.refs{grid-template-columns:1fr 1fr}}
+@media (max-width:760px){.wrap{padding:12px}.chs{grid-template-columns:repeat(3,minmax(0,1fr))}.readouts>div{padding:9px 12px}.lg{grid-template-columns:auto auto 1fr}.lg-s{display:none}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="mark-g" x2="1" y2="1"><stop stop-color="#667eea"/><stop offset="1" stop-color="#764ba2"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#mark-g)"/><path d="M5 17h4l2-5 3 9 3-12 3 10 2-5 2 3h3" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div><h1>MW75 Neuro Dashboard</h1><p class="k">12-channel EEG · 500 Hz</p></div>
+    </div>
+    <div class="top-r">
+      <span class="pill" id="link-pill" data-tone="off" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="link-text">Not connected</span></span>
+      <span class="pill"><span class="k">Source</span><span id="mode">—</span></span>
+      <button class="btn" id="theme-btn" type="button"><span class="k">Theme</span><span id="theme-txt">Auto</span></button>
+    </div>
+  </header>
+
+  <section class="card strip" aria-label="Headset and connection">
+    <dl class="readouts">
+      <div><dt>Headset</dt><dd class="state" id="dev-state-w" data-tone="off"><span class="dot" aria-hidden="true"></span><span id="dev-state">—</span></dd></div>
+      <div><dt>Device</dt><dd id="dev-name">—</dd></div>
+      <div><dt>Address</dt><dd class="mono" id="dev-addr">—</dd></div>
+      <div><dt>Battery</dt><dd class="state" id="dev-batt-w" data-tone="off"><span class="dot" aria-hidden="true"></span><span id="dev-batt">—</span></dd></div>
+      <div><dt>Version</dt><dd id="dev-ver">—</dd></div>
+    </dl>
+    <form class="link" id="link-form" autocomplete="off">
+      <label class="k" for="ws-url">WebSocket</label>
+      <input id="ws-url" type="text" inputmode="url" spellcheck="false" autocapitalize="off" placeholder="ws://localhost:8080/ws">
+      <button class="btn" id="link-btn" type="submit">Connect</button>
+      <span class="detail" id="link-detail"></span>
+    </form>
+  </section>
+
+  <section class="card ctl" id="ctl" aria-labelledby="ctl-h" hidden>
+    <div class="ctl-row">
+      <h2 class="k" id="ctl-h">Headset control</h2>
+      <button class="btn primary" id="ctl-connect" type="button">Connect headset</button>
+      <button class="btn" id="ctl-disconnect" type="button">Disconnect headset</button>
+      <label class="field"><input type="checkbox" id="ctl-auto"> Auto-reconnect</label>
+      <label class="field">Log level <select id="ctl-level"><option>DEBUG</option><option>INFO</option><option>WARNING</option><option>ERROR</option></select></label>
+      <span class="note state" id="ctl-note-w" data-tone="off"><span class="dot" aria-hidden="true"></span><span id="ctl-note">—</span></span>
+    </div>
+    <p class="ctl-msg" id="ctl-msg"></p>
+  </section>
+
+  <section class="stats" aria-label="Stream statistics">
+    <div class="tile"><h3 class="k">Packets</h3><p class="v" id="s-packets">0</p><p class="c" id="s-packets-c">Received by this page</p></div>
+    <div class="tile"><h3 class="k">Rate</h3><p class="v"><span id="s-rate">—</span><span class="u">Hz</span></p><p class="c" id="s-rate-c">5 s sliding window</p></div>
+    <div class="tile"><h3 class="k">Last counter</h3><p class="v" id="s-counter">—</p><p class="c">Wraps from 255 to 0</p></div>
+    <div class="tile"><h3 class="k">Dropped</h3><p class="v" id="s-dropped">0</p><p class="c" id="s-dropped-c">From counter gaps</p></div>
+    <div class="tile" id="t-ck" hidden><h3 class="k">Checksum errors</h3><p class="v" id="s-ck">0</p><p class="c" id="s-ck-c">Reported by streamer</p></div>
+    <div class="tile" id="t-err" hidden><h3 class="k">Error rate</h3><p class="v" id="s-err">—</p><p class="c">Packets failing checksum</p></div>
+  </section>
+
+  <section class="card" aria-labelledby="ch-h">
+    <div class="card-h"><h2 class="k" id="ch-h">Channels</h2><span class="hint">Latest value and RMS over the last second (mean removed), in µV</span></div>
+    <div class="chgrid"><div class="chs" id="ch-tiles"></div><div class="refs" id="ref-tiles"></div></div>
+  </section>
+
+  <section class="card viz" aria-label="Signal views">
+    <div class="viz-h">
+      <div role="tablist" aria-label="View">
+        <button class="tab" role="tab" id="tab-signals" type="button" aria-controls="panel-signals" aria-selected="true">Signals</button>
+        <button class="tab" role="tab" id="tab-spectrum" type="button" aria-controls="panel-spectrum" aria-selected="false" tabindex="-1">Spectrum</button>
+      </div>
+      <div class="viz-act">
+        <span class="live state" id="live-w" data-tone="off"><span class="dot" aria-hidden="true"></span><span id="live">Offline</span></span>
+        <button class="btn" id="pause-btn" type="button" aria-pressed="false">Pause</button>
+        <button class="btn" id="clear-btn" type="button">Clear</button>
+      </div>
+    </div>
+    <div class="chips" id="chips" role="group" aria-label="Channels shown (also the color key)"></div>
+    <div id="panel-signals" role="tabpanel" aria-labelledby="tab-signals">
+      <div class="toolbar">
+        <label class="field">Window <select id="win"></select></label>
+        <label class="field">Scale per lane <select id="scale"></select></label>
+        <label class="field">Lane height <select id="lane"><option value="compact">Compact</option><option value="normal">Normal</option><option value="tall">Tall</option></select></label>
+        <label class="field"><input type="checkbox" id="dc"> Remove DC</label>
+        <span class="hint">Hover the traces to read values</span>
+      </div>
+      <div class="plot" id="sig-wrap"><canvas id="sig-cv" role="img" aria-label="EEG traces"></canvas><div class="plot-msg" id="sig-msg"></div></div>
+    </div>
+    <div id="panel-spectrum" role="tabpanel" aria-labelledby="tab-spectrum" hidden>
+      <div class="toolbar"><span class="hint">dB re 1 µV²/Hz · Hann window, 1024-point FFT (0.49 Hz bins), updated twice a second · solid CH1–CH6, dashed CH7–CH12</span></div>
+      <div class="plot" id="spec-wrap"><canvas id="spec-cv" role="img" aria-label="Power spectrum"></canvas><div class="plot-msg" id="spec-msg"></div></div>
+      <div class="table-wrap">
+        <table class="bands">
+          <caption>Relative band power (% of 1–60 Hz) and alpha peak frequency</caption>
+          <thead><tr id="bands-head"><th scope="col">Channel</th></tr></thead>
+          <tbody id="bands-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="log-h">
+    <div class="card-h">
+      <h2 class="k" id="log-h">Logs</h2>
+      <span class="hint" id="log-count">0 entries</span>
+      <label class="field" style="margin-left:auto">Show <select id="log-filter"><option value="0">All levels</option><option value="1">Info and above</option><option value="2">Warnings and errors</option><option value="3">Errors only</option></select></label>
+      <button class="btn" id="log-clear" type="button">Clear</button>
+    </div>
+    <div class="log-list" id="log-list" role="log" aria-live="off" aria-labelledby="log-h" tabindex="0" data-min="0"></div>
+  </section>
+</div>
+<footer class="foot">
+  <span>MW75 Neuro Streamer by Arctop</span><span aria-hidden="true">·</span>
+  <a href="https://arctop.github.io/mw75-streamer/" target="_blank" rel="noopener noreferrer">Documentation</a><span aria-hidden="true">·</span>
+  <a href="https://github.com/arctop/mw75-streamer" target="_blank" rel="noopener noreferrer">GitHub</a>
+</footer>
+<div class="toasts" id="toasts"></div>
+
+<script>
+// Pure helpers (no DOM access): signal math, protocol parsing and URL rules.
+const MW75 = (() => {
+'use strict';
+const FS = 500, SENTINEL_RAW = 8388607;
+const LEADOFF_UV = SENTINEL_RAW * 0.023842; // 200001.168094 µV after the streamer's scaling
+const OK = 0, LEADOFF = 1, MISSING = 2;
+const ENVELOPE = new Set(['status', 'eeg_data', 'log', 'error', 'heartbeat', 'command_ack', 'pong', 'broadcast']);
+const STEPS = [5, 10, 20, 50, 100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6];
+const LEVELS = { DEBUG: 0, INFO: 1, WARN: 2, WARNING: 2, ERROR: 3, CRITICAL: 3 };
+const BACKOFF = [1000, 2000, 5000];
+// "12:00:01 - mw75_streamer.x - INFO - " prefix added by the Python log formatter.
+const LOG_PREFIX = /^\s*(?:\d{4}-\d{2}-\d{2}[ T])?(\d{1,2}:\d{2}:\d{2})(?:[.,]\d+)?\s+-\s+[\w.-]+\s+-\s+[A-Z]+\s+-\s+/;
+
+/** OK, LEADOFF (sentinel value) or MISSING (null, NaN or not a number). */
+function valueState(v) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return MISSING;
+  // EEG channels carry the scaled sentinel; the raw value covers unscaled REF/DRL.
+  return Math.abs(v - LEADOFF_UV) < 0.5 || Math.abs(v - SENTINEL_RAW) < 0.5 ? LEADOFF : OK;
+}
+
+/** Packets missing between two 0..255 counters (0 when consecutive). */
+function counterGap(last, cur) {
+  const expected = (last + 1) % 256;
+  return cur === expected ? 0 : (cur - expected + 256) % 256;
+}
+
+/** Ring of float rows indexed by absolute sample number; NaN marks a gap. */
+class SampleRing {
+  constructor(rows, cap) { Object.assign(this, { rows, cap, head: 0, data: Array.from({ length: rows }, () => new Float32Array(cap).fill(NaN)) }); }
+  get size() { return Math.min(this.head, this.cap); }
+  push(values) {
+    const j = this.head++ % this.cap;
+    for (let r = 0; r < this.rows; r++) this.data[r][j] = values[r];
+  }
+  pushGap(n) {
+    for (let k = Math.min(n, this.cap); k > 0; k--) {
+      const j = this.head++ % this.cap;
+      for (let r = 0; r < this.rows; r++) this.data[r][j] = NaN;
+    }
+  }
+  at(row, i) { return this.data[row][i % this.cap]; }
+  clear() { this.head = 0; for (const d of this.data) d.fill(NaN); }
+  clone() {
+    return Object.assign(Object.create(SampleRing.prototype), { rows: this.rows, cap: this.cap, head: this.head, data: this.data.map((d) => d.slice()) });
+  }
+  /** Mean, RMS about the mean, min and max of a row's last n samples, skipping gaps. */
+  stats(row, n, out = {}) {
+    const d = this.data[row], cap = this.cap, end = this.head;
+    let cnt = 0, s = 0, s2 = 0, mn = Infinity, mx = -Infinity, k = NaN;
+    for (let i = end - Math.min(n, this.size); i < end; i++) {
+      const v = d[i % cap];
+      if (v !== v) continue;
+      if (k !== k) k = v; // shift by the first value for numerical stability
+      const x = v - k;
+      s += x; s2 += x * x; cnt++;
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+    }
+    const m = cnt ? s / cnt : NaN;
+    return Object.assign(out, { n: cnt, mean: k + m, rms: cnt ? Math.sqrt(Math.max(0, s2 / cnt - m * m)) : NaN, min: cnt ? mn : NaN, max: cnt ? mx : NaN });
+  }
+  /** Last n samples into out (oldest first), gaps filled with the mean; returns the gap count. */
+  copyLast(row, n, out) {
+    const d = this.data[row], start = this.head - n, oldest = this.head - this.size;
+    let sum = 0, cnt = 0;
+    for (let i = 0; i < n; i++) {
+      const v = start + i < oldest ? NaN : d[(start + i) % this.cap];
+      out[i] = v;
+      if (v === v) { sum += v; cnt++; }
+    }
+    const m = cnt ? sum / cnt : 0;
+    if (cnt < n) for (let i = 0; i < n; i++) if (out[i] !== out[i]) out[i] = m;
+    return n - cnt;
+  }
+}
+
+/** In-place iterative radix-2 FFT for a fixed power-of-two size. */
+function makeFFT(n) {
+  const bits = Math.round(Math.log2(n));
+  if (1 << bits !== n) throw new Error('FFT size must be a power of two');
+  const rev = new Uint32Array(n), cos = new Float64Array(n >> 1), sin = new Float64Array(n >> 1);
+  for (let i = 0; i < n; i++) {
+    let r = 0;
+    for (let b = 0, x = i; b < bits; b++, x >>= 1) r = (r << 1) | (x & 1);
+    rev[i] = r;
+  }
+  for (let i = 0; i < n >> 1; i++) { cos[i] = Math.cos((2 * Math.PI * i) / n); sin[i] = Math.sin((2 * Math.PI * i) / n); }
+  return (re, im) => {
+    for (let i = 0; i < n; i++) {
+      const j = rev[i];
+      if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1, step = n / size;
+      for (let s = 0; s < n; s += size) {
+        for (let j = 0; j < half; j++) {
+          const a = s + j, b = a + half, c = cos[j * step], w = sin[j * step];
+          const tr = re[b] * c + im[b] * w, ti = im[b] * c - re[b] * w;
+          re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        }
+      }
+    }
+  };
+}
+
+/** One-sided power spectral density (units²/Hz) of n samples with a periodic Hann window. */
+function makePSD(n, fs) {
+  const fft = makeFFT(n), win = new Float64Array(n), re = new Float64Array(n), im = new Float64Array(n);
+  let wss = 0;
+  for (let i = 0; i < n; i++) { win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n); wss += win[i] * win[i]; }
+  const norm = 1 / (fs * wss);
+  return (x, out) => {
+    let mean = 0;
+    for (let i = 0; i < n; i++) mean += x[i];
+    mean /= n;
+    for (let i = 0; i < n; i++) { re[i] = (x[i] - mean) * win[i]; im[i] = 0; }
+    fft(re, im);
+    for (let k = 0; k <= n >> 1; k++) out[k] = (re[k] * re[k] + im[k] * im[k]) * norm * (k > 0 && k < n >> 1 ? 2 : 1);
+    return out;
+  };
+}
+
+/** Frequency of the largest bin inside [k0, k1], parabolic-refined; NaN at an edge. */
+function peakFrequency(p, k0, k1, df) {
+  let best = k0;
+  for (let k = k0 + 1; k <= k1; k++) if (p[k] > p[best]) best = k;
+  if (best === k0 || best === k1) return NaN;
+  const a = Math.log10(p[best - 1] + 1e-30), b = Math.log10(p[best] + 1e-30), c = Math.log10(p[best + 1] + 1e-30), den = a - 2 * b + c;
+  return (best + (den < 0 ? (0.5 * (a - c)) / den : 0)) * df;
+}
+
+/** Smallest 1-2-5 step (µV) that holds the given peak. */
+function niceScale(peak) {
+  return peak > 0 ? STEPS.find((s) => s >= peak) || STEPS[STEPS.length - 1] : 100;
+}
+
+/** JSON.parse that also accepts Python's bare NaN/Infinity tokens. */
+function parseFrame(text) {
+  if (typeof text !== 'string' || !text) return undefined;
+  try { return JSON.parse(text); } catch (_) { /* try the repair below */ }
+  const fixed = text.replace(/([:[,]\s*)-?(?:NaN|Infinity)(?=\s*[,\]}])/g, '$1null');
+  if (fixed !== text) { try { return JSON.parse(fixed); } catch (_) { /* still invalid */ } }
+  return undefined;
+}
+
+/** {envelope, type, data} for a decoded frame, or null if it is not a known shape. */
+function classify(msg) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
+  const d = msg.data;
+  if (d && typeof d === 'object' && !Array.isArray(d) && ENVELOPE.has(msg.type)) return { envelope: true, type: msg.type, data: d };
+  if (typeof msg.type === 'string') return { envelope: false, type: msg.type, data: msg };
+  if (msg.channels && typeof msg.channels === 'object') return { envelope: false, type: 'eeg_data', data: msg };
+  return null;
+}
+
+/** WebSocket URL: ?ws=, else this host:port plus the meta path; file:// pages wait for Connect. */
+function resolveWsUrl(loc, metaPath) {
+  const q = (new URLSearchParams(loc.search || '').get('ws') || '').trim();
+  if (/^wss?:\/\/[^\s/?#]+/i.test(q)) return { url: q, auto: true, source: 'query', rejected: null };
+  const rejected = q || null;
+  if (loc.protocol === 'http:' || loc.protocol === 'https:') {
+    let p = String(metaPath || '').trim() || '/ws';
+    if (p[0] !== '/') p = '/' + p;
+    return { url: (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host + p, auto: true, source: 'page', rejected };
+  }
+  return { url: 'ws://localhost:8080/ws', auto: false, source: 'file', rejected }; // mw75-server
+}
+
+/** Reconnect delay in ms for retry number attempt (0-based): 1 s, 2 s, then 5 s. */
+function backoffDelay(attempt) { return BACKOFF[Math.min(Math.max(attempt | 0, 0), BACKOFF.length - 1)]; }
+
+/** RFC 4122 v4 id; getRandomValues also works on plain http, where randomUUID is missing. */
+function uuid() {
+  const c = globalThis.crypto;
+  if (typeof c.randomUUID === 'function') { try { return c.randomUUID(); } catch (_) { /* fall back */ } }
+  const b = c.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const x = Array.from(b, (v) => v.toString(16).padStart(2, '0')).join('');
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+
+function splitLogMessage(msg) {
+  const m = LOG_PREFIX.exec(msg);
+  return m ? { time: m[1], text: msg.slice(m[0].length) } : { time: null, text: msg };
+}
+
+function levelRank(level) {
+  const r = LEVELS[String(level || '').toUpperCase()];
+  return r === undefined ? 1 : r;
+}
+
+return { FS, LEADOFF_UV, OK, LEADOFF, MISSING, valueState, counterGap, SampleRing, makeFFT, makePSD, peakFrequency,
+  niceScale, parseFrame, classify, resolveWsUrl, backoffDelay, uuid, splitLogMessage, levelRank };
+})();
+</script>
+<script type="module">
+// Dashboard UI. Message handlers only change state; a 4 Hz tick writes the DOM and
+// requestAnimationFrame draws the canvases.
+const C = MW75;
+const FS = C.FS, NCH = 12, ROWS = 14, CAP = 20 * FS;
+const KEYS = Array.from({ length: NCH }, (_, i) => `ch${i + 1}`);
+const NAMES = KEYS.map((k) => k.toUpperCase()).concat('REF', 'DRL');
+const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const MINUS = '−', STORE = 'mw75.dashboard.v1', LOG_MAX = 500;
+const WINDOWS = [2, 5, 10, 20], SCALES = ['25', '50', '100', '200', '500', '1000', '2000', 'auto'];
+const LANE_H = { compact: 46, normal: 68, tall: 104 }, GUT = 96, PAD_R = 10, PAD_T = 4, AXIS_H = 22;
+const SPEC_N = 1024, DF = FS / SPEC_N, F_LO = 1, F_HI = 60;
+const K_LO = Math.floor(F_LO / DF), K_HI = Math.ceil(F_HI / DF); // drawn bins, clipped to 1-60 Hz
+const K_A = Math.ceil(F_LO / DF), K_B = Math.floor(F_HI / DF); // analyzed bins
+const K_ALPHA0 = Math.ceil(8 / DF), K_ALPHA1 = Math.floor(13 / DF);
+const BANDS = [['δ', 'Delta', 1, 4], ['θ', 'Theta', 4, 8], ['α', 'Alpha', 8, 13], ['β', 'Beta', 13, 30], ['γ', 'Gamma', 30, 60]];
+const MODE_NAMES = { A: 'Streamer', B: 'Test sink', C: 'Control server' };
+const LINK = { idle: ['Not connected', 'off'], connecting: ['Connecting', 'wait'], open: ['Connected', 'ok'], waiting: ['Reconnecting', 'wait'], closed: ['Disconnected', 'off'] };
+const DEV = { streaming: ['Streaming', 'ok'], connected: ['Connected', 'ok'], connecting: ['Connecting', 'wait'], reconnecting: ['Reconnecting', 'wait'],
+  disconnecting: ['Disconnecting', 'wait'], idle: ['Idle', 'off'], stopped: ['Stopped', 'off'], disconnected: ['Disconnected', 'off'], error: ['Error', 'bad'] };
+
+// --- DOM helpers ---
+const el = {}; // every element with an id, keyed by camelCase id
+for (const e of document.querySelectorAll('[id]')) el[e.id.replace(/-(\w)/g, (_, c) => c.toUpperCase())] = e;
+function h(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+// Cached writers: the DOM is touched only when a value changes.
+const setText = (e, s) => { if (e._t !== s) { e._t = s; e.textContent = s; } };
+const setTone = (e, t) => { if (e._tone !== t) { e._tone = t; e.dataset.tone = t; } };
+const setHidden = (e, v) => { if (e.hidden !== v) e.hidden = v; };
+const setDisabled = (e, v) => { if (e.disabled !== v) e.disabled = v; };
+function swatch(i) {
+  const s = h('span', i >= 6 ? 'sw dash' : 'sw');
+  s.style.setProperty('--c', `var(--c${(i % 6) + 1})`);
+  s.setAttribute('aria-hidden', 'true');
+  return s;
+}
+const nf = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }), fmtInt = (v) => nf.format(v);
+function fmtUv(v) {
+  if (!Number.isFinite(v)) return '—';
+  const a = Math.abs(v), s = a < 1000 ? a.toFixed(1) : nf.format(a);
+  return (v < 0 && s !== '0.0' ? MINUS : '') + s;
+}
+const signed = (v, d) => (v < 0 ? MINUS : '') + Math.abs(v).toFixed(d);
+const two = (n) => String(n).padStart(2, '0');
+const clock = (d) => `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const humanize = (code) => String(code).toLowerCase().replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+
+// --- settings (validated on load, saved on every change) ---
+function loadSettings() {
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch (_) { s = {}; }
+  const pick = (v, ok, d) => (ok.includes(v) ? v : d), bool = (v, d) => (typeof v === 'boolean' ? v : d);
+  return {
+    theme: pick(s.theme, ['auto', 'light', 'dark'], 'auto'),
+    windowSec: pick(s.windowSec, WINDOWS, 5),
+    scale: pick(s.scale, SCALES, '100'),
+    lane: pick(s.lane, Object.keys(LANE_H), 'normal'),
+    removeDC: bool(s.removeDC, true),
+    visible: Array.isArray(s.visible) && s.visible.length === NCH ? s.visible.map((v) => v !== false) : Array(NCH).fill(true),
+    tab: pick(s.tab, ['signals', 'spectrum'], 'signals'),
+    logMin: pick(s.logMin, [0, 1, 2, 3], 0),
+    ctlLevel: pick(s.ctlLevel, ['DEBUG', 'INFO', 'WARNING', 'ERROR'], 'INFO'),
+    ctlAuto: bool(s.ctlAuto, true),
+  };
+}
+const S = loadSettings();
+function save() { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (_) { /* storage unavailable */ } }
+
+// --- state ---
+const ring = new C.SampleRing(ROWS, CAP); // 12 channels + REF + DRL, 20 s
+const sample = new Float32Array(ROWS), latest = new Float64Array(ROWS).fill(NaN), rms = new Float64Array(ROWS).fill(NaN);
+const lstate = new Uint8Array(ROWS).fill(C.MISSING), scratch = {};
+const blankDev = () => ({ state: null, name: null, address: null, battery: null, version: null, mock: null, message: null });
+const blankCtl = () => ({ has: null, other: false, clients: null, pending: null, pendingAt: 0 });
+const st = { link: 'idle', mode: null, packets: 0, dropped: 0, lastCounter: null, lastAt: 0, firstBareAt: 0, server: null, rate: [], dev: blankDev(), ctl: blankCtl(), bad: 0 };
+let visList = [], snap = null, paused = false, dataDirty = false, sigDirty = true, specDirty = true, specDraw = false;
+
+// --- logs and toasts (queued here, written by the 4 Hz render) ---
+const logQ = [], toastQ = [];
+function log(level, src, text, time) {
+  const lvl = String(level || 'INFO').toUpperCase(), split = C.splitLogMessage(String(text == null ? '' : text));
+  const t = typeof time === 'string' && time ? time : typeof time === 'number' && Number.isFinite(time) ? clock(new Date(time * 1000)) : split.time || clock(new Date());
+  logQ.push({ r: C.levelRank(lvl), lvl: lvl === 'WARN' ? 'WARNING' : lvl, src: String(src || '').replace(/^mw75_streamer\./, '') || 'app', t, text: split.text });
+  if (logQ.length > LOG_MAX) logQ.splice(0, logQ.length - LOG_MAX);
+}
+const note = (text, level = 'INFO') => log(level, 'dashboard', text);
+function flushLogs() {
+  if (!logQ.length) return;
+  const list = el.logList, stick = list.scrollHeight - list.scrollTop - list.clientHeight < 32, frag = document.createDocumentFragment();
+  for (const e of logQ.splice(0)) {
+    const row = h('div', 'lg');
+    row.dataset.l = String(e.r);
+    row.append(h('time', null, e.t), h('span', `lg-b b${e.r}`, e.lvl), h('span', 'lg-s', e.src), h('span', 'lg-m', e.text));
+    frag.append(row);
+  }
+  list.append(frag);
+  while (list.childElementCount > LOG_MAX) list.firstElementChild.remove();
+  if (stick) list.scrollTop = list.scrollHeight;
+  const n = list.childElementCount;
+  setText(el.logCount, `${fmtInt(n)} entr${n === 1 ? 'y' : 'ies'}`);
+}
+function flushToasts() {
+  for (const [title, text] of toastQ.splice(0)) {
+    const t = h('div', 'toast'), body = h('div'), x = h('button', null, '×');
+    t.setAttribute('role', 'alert');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Dismiss notification');
+    body.append(h('strong', null, title), h('span', null, text));
+    x.addEventListener('click', () => t.remove());
+    t.append(body, x);
+    el.toasts.append(t);
+    setTimeout(() => t.remove(), 8000);
+  }
+  while (el.toasts.childElementCount > 3) el.toasts.firstElementChild.remove();
+}
+
+// --- connection ---
+const meta = document.querySelector('meta[name="mw75-ws-path"]');
+const target = C.resolveWsUrl(location, meta && meta.getAttribute('content'));
+let ws = null, want = false, attempt = 0, failLogged = false, retryTimer = 0, retryAt = 0, qTimer = 0, sinkHint = false;
+let curUrl = target.url;
+const FROM_FILE = !/^https?:$/.test(location.protocol); // browsers send Origin "null" from file:// pages
+const FILE_HINT = 'Opened from a file, this page can connect only to an mw75-server started with --allow-origin null. Otherwise open '
+  + 'the dashboard from its server: http://localhost:8090/ for mw75-streamer --browser, http://localhost:8080/ for mw75-server and mw75-test-server --advanced.';
+const OFFLINE = FROM_FILE ? FILE_HINT : 'Not connected';
+
+function connect(u) {
+  u = String(u || '').trim();
+  if (!/^wss?:\/\/[^\s/?#]+/i.test(u)) return note(`Not a WebSocket URL: ${u || '(empty)'}. Use ws://host:port/path.`, 'ERROR');
+  clearTimeout(retryTimer); retryTimer = 0;
+  if (ws) { const old = ws; ws = null; try { old.close(1000); } catch (_) { /* already closed */ } }
+  curUrl = u; want = true;
+  sinkHint = /\/browser(?:[/?#]|$)/i.test(u); // the test sink serves browsers on /browser
+  let sock;
+  try { sock = new WebSocket(u); } catch (e) { note(`Cannot open ${u}: ${e.message}`, 'ERROR'); want = false; return setLink('closed'); }
+  ws = sock;
+  sock.onopen = () => { if (ws === sock) onOpen(); };
+  sock.onmessage = (ev) => { if (ws === sock) onFrame(ev.data); };
+  sock.onclose = (ev) => { if (ws === sock) { ws = null; onClose(ev); } };
+  setLink(attempt ? 'waiting' : 'connecting');
+}
+function userConnect(u) {
+  attempt = 0; failLogged = false;
+  note(`Connecting to ${String(u).trim()}`);
+  connect(u);
+}
+function disconnect() {
+  want = false; clearTimeout(retryTimer); retryTimer = 0;
+  if (ws) { const old = ws; ws = null; try { old.close(1000, 'Closed by user'); } catch (_) { /* already closed */ } }
+  note('Disconnected by user');
+  setLink('closed');
+}
+function onOpen() {
+  attempt = 0; failLogged = false;
+  Object.assign(st, { mode: null, packets: 0, dropped: 0, lastCounter: null, lastAt: 0, firstBareAt: 0, server: null, rate: [], dev: blankDev(), ctl: blankCtl(), bad: 0 });
+  lstate.fill(C.MISSING); latest.fill(NaN);
+  if (ring.head) ring.pushGap(FS / 10); // a short visual break between sessions
+  setLink('open');
+  note(`Connected to ${curUrl}`);
+}
+function onClose(ev) {
+  if (st.link === 'open') note(`Connection closed${ev.code ? ` (code ${ev.code}${ev.reason ? `: ${ev.reason}` : ''})` : ''}`, 'WARNING');
+  else if (!failLogged) { failLogged = true; note(`Cannot reach ${curUrl}; retrying in the background`, 'WARNING'); }
+  if (!want) return setLink('closed');
+  const d = C.backoffDelay(attempt++);
+  retryAt = performance.now() + d;
+  retryTimer = setTimeout(() => { retryTimer = 0; if (want) connect(curUrl); }, d);
+  setLink('waiting');
+}
+function send(type, data) {
+  if (!ws || ws.readyState !== 1) return false;
+  try { ws.send(JSON.stringify({ id: C.uuid(), type, data })); return true; } catch (e) { note(`Send failed: ${e.message}`, 'ERROR'); return false; }
+}
+function queryStatusSoon() {
+  if (!qTimer) qTimer = setTimeout(() => { qTimer = 0; if (st.mode === 'C') send('status', {}); }, 250);
+}
+
+// --- message handling (state only; no DOM writes) ---
+function onFrame(data) {
+  const m = C.classify(C.parseFrame(data)); // servers send text frames; anything else is ignored
+  if (!m) {
+    if (!st.bad++) note('Ignored a message that is not JSON or has an unknown shape', 'WARNING');
+    return;
+  }
+  if (m.envelope) { setMode('C'); onEnvelope(m.type, m.data); return; }
+  const d = m.data;
+  if (m.type === 'eeg_data') {
+    onEeg(d);
+    if (!st.mode) { if (sinkHint) setMode('B'); else if (!st.firstBareAt) st.firstBareAt = performance.now(); }
+  } else if (m.type === 'stats') { setMode('A'); onStats(d); }
+  else if (m.type === 'log') { setMode('A'); log(d.level, d.logger, d.message, d.time); }
+  else if (m.type === 'device') { setMode('A'); onDevice(d); }
+}
+function setMode(m) {
+  if (st.mode === m || st.mode === 'C' || (m === 'B' && st.mode)) return; // B is a guess that A or C may correct
+  st.mode = m;
+  note(`Source detected: ${MODE_NAMES[m]}`);
+  if (m === 'C') queryStatusSoon();
+}
+function onEnvelope(type, d) {
+  if (type === 'eeg_data') onEeg(d);
+  else if (type === 'status') onStatus(d);
+  else if (type === 'log') log(d.level, d.logger, d.message, d.timestamp);
+  else if (type === 'error') {
+    const code = d.code || 'ERROR', msg = d.message || 'Unknown error';
+    log('ERROR', 'server', `${code}: ${msg}`, d.timestamp);
+    toastQ.push([humanize(code), msg]);
+    if (code === 'DEVICE_CONTROL_TAKEN') Object.assign(st.ctl, { has: false, other: true });
+    st.ctl.pending = null;
+  } else if (type === 'heartbeat') {
+    if ('battery_level' in d) st.dev.battery = d.battery_level;
+    if ('device_address' in d) st.dev.address = d.device_address;
+  } else if (type === 'command_ack') {
+    log('INFO', 'server', `${d.command || 'Command'} acknowledged${d.message ? `: ${d.message}` : ''}`);
+    if (d.command === 'connect') Object.assign(st.ctl, { has: true, other: false });
+    st.ctl.pending = null;
+  } else if (type === 'broadcast') {
+    log('INFO', 'broadcast', `From ${d.from || 'another client'}: ${clip(JSON.stringify(d.data === undefined ? null : d.data), 400)}`);
+  }
+}
+function onStatus(d) {
+  const reply = 'device_state' in d; // the answer to our status command
+  const state = reply ? d.device_state : d.state;
+  if (typeof state === 'string') st.dev.state = state;
+  if ('battery_level' in d) st.dev.battery = d.battery_level;
+  if ('device_address' in d) st.dev.address = d.device_address;
+  if ('has_control' in d) { st.ctl.has = !!d.has_control; if (st.ctl.has) st.ctl.other = false; }
+  if (Number.isFinite(d.total_clients)) st.ctl.clients = d.total_clients;
+  if (typeof d.message === 'string' && d.message) {
+    st.dev.message = d.message;
+    if (/control released/i.test(d.message)) st.ctl.other = false;
+    log('INFO', 'server', `${state ? `[${state}] ` : ''}${d.message}`, d.timestamp);
+  }
+  if (!reply) queryStatusSoon(); // refresh has_control and the client count after each change
+}
+function onStats(d) {
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  st.server = { total: n(d.total_packets), invalid: n(d.invalid_packets), errRate: n(d.error_rate), dropped: n(d.dropped_packets), rate: n(d.rate), at: performance.now() };
+}
+function onDevice(d) {
+  const dv = st.dev, before = dv.state;
+  for (const [k, src] of [['state', 'state'], ['name', 'name'], ['address', 'address'], ['battery', 'battery_level'], ['version', 'version'], ['mock', 'mock']]) {
+    if (src in d) dv[k] = d[src];
+  }
+  if (dv.state && dv.state !== before) note(`Headset state: ${dv.state}`);
+}
+function take(i, v) {
+  const s = (lstate[i] = C.valueState(v));
+  return s === C.OK ? (latest[i] = v) : NaN;
+}
+function onEeg(d) {
+  const c = d.counter;
+  if (Number.isInteger(c) && c >= 0 && c < 256) {
+    if (st.lastCounter !== null) {
+      const gap = C.counterGap(st.lastCounter, c);
+      if (gap) { st.dropped += gap; ring.pushGap(gap); } // keeps sample positions honest
+    }
+    st.lastCounter = c;
+  }
+  const ch = d.channels, arr = Array.isArray(ch);
+  for (let i = 0; i < NCH; i++) sample[i] = take(i, ch ? (arr ? ch[i] : ch[KEYS[i]]) : undefined);
+  sample[NCH] = take(NCH, d.ref);
+  sample[NCH + 1] = take(NCH + 1, d.drl);
+  ring.push(sample);
+  st.packets++;
+  st.lastAt = performance.now();
+  dataDirty = true;
+}
+
+// --- 4 Hz render ---
+function tick() {
+  const now = performance.now(), r = st.rate;
+  if (!st.mode && st.firstBareAt && now - st.firstBareAt > 1500) setMode('B');
+  r.push([now, st.packets]);
+  while (r.length > 2 && now - r[1][0] >= 5000) r.shift();
+  if (st.ctl.pending && now - st.ctl.pendingAt > 5000) st.ctl.pending = null;
+  for (let i = 0; i < ROWS; i++) { const s = ring.stats(i, FS, scratch); rms[i] = s.n >= 10 ? s.rms : NaN; }
+  renderLink(); renderStats(now); renderTiles(); renderDevice(); renderCtl(); renderLive(now); flushLogs(); flushToasts();
+}
+function setLink(s) { st.link = s; renderLink(); renderCtl(); }
+function renderLink() {
+  const [text, tone] = LINK[st.link];
+  setText(el.linkText, text);
+  setTone(el.linkPill, tone);
+  setText(el.linkBtn, want && el.wsUrl.value.trim() === curUrl ? 'Disconnect' : 'Connect');
+  let detail = '';
+  if (st.link === 'waiting') {
+    detail = retryTimer ? `Retrying in ${Math.max(1, Math.ceil((retryAt - performance.now()) / 1000))} s` : 'Retrying now';
+  }
+  setText(el.linkDetail, detail);
+  setText(el.mode, st.mode ? MODE_NAMES[st.mode] : st.link === 'open' ? 'Detecting…' : '—');
+  setHidden(el.ctl, st.mode !== 'C');
+}
+function renderStats(now) {
+  const sv = st.mode === 'A' ? st.server : null, r = st.rate;
+  let rate = null;
+  if (r.length > 1) {
+    const [t0, n0] = r[0], [t1, n1] = r[r.length - 1];
+    if (t1 - t0 >= 900) rate = ((n1 - n0) * 1000) / (t1 - t0);
+  }
+  const fromServer = !!(sv && sv.rate != null && now - sv.at < 2500);
+  if (fromServer) rate = sv.rate;
+  const packets = sv && sv.total != null ? sv.total : st.packets, dropped = sv && sv.dropped != null ? sv.dropped : st.dropped;
+  setText(el.sPackets, fmtInt(packets));
+  setText(el.sPacketsC, sv && sv.total != null ? 'Reported by streamer' : 'Received by this page');
+  setText(el.sRate, rate == null ? '—' : rate.toFixed(1));
+  setText(el.sRateC, rate == null ? '5 s sliding window' : `${((rate / FS) * 100).toFixed(1)}% of ${FS} Hz${fromServer ? ' · streamer' : ' · 5 s window'}`);
+  setText(el.sCounter, st.lastCounter == null ? '—' : String(st.lastCounter));
+  setText(el.sDropped, fmtInt(dropped));
+  setText(el.sDroppedC, packets + dropped > 0 ? `${((dropped / (packets + dropped)) * 100).toFixed(2)}% of expected packets` : 'From counter gaps');
+  const ck = !!(sv && sv.invalid != null);
+  setHidden(el.tCk, !ck); setHidden(el.tErr, !ck);
+  if (ck) {
+    setText(el.sCk, fmtInt(sv.invalid));
+    setText(el.sCkC, sv.total != null ? `of ${fmtInt(sv.total)} packets` : 'Reported by streamer');
+    setText(el.sErr, sv.errRate == null ? '—' : `${sv.errRate.toFixed(2)}%`);
+  }
+}
+function renderTiles() {
+  for (let i = 0; i < ROWS; i++) {
+    const t = tiles[i], s = lstate[i];
+    if (t.s !== s) { t.s = s; t.el.dataset.state = s === C.OK ? 'ok' : s === C.LEADOFF ? 'leadoff' : 'missing'; }
+    setText(t.v, s === C.OK ? fmtUv(latest[i]) : s === C.LEADOFF ? 'Lead-off' : '—');
+    setText(t.r, s === C.OK ? (Number.isFinite(rms[i]) ? `RMS ${fmtUv(rms[i])} µV` : 'RMS —') : s === C.LEADOFF ? 'Check electrode contact' : st.packets ? 'No value' : 'No data');
+  }
+}
+function renderDevice() {
+  const d = st.dev, m = d.state ? DEV[d.state] : null;
+  setText(el.devState, m ? m[0] : d.state ? humanize(d.state) : st.mode === 'B' ? 'Not reported' : '—');
+  setTone(el.devStateW, m ? m[1] : 'off');
+  setText(el.devName, d.name ? `${d.name}${d.mock ? ' (mock)' : ''}` : d.mock ? 'Mock device' : '—');
+  setText(el.devAddr, d.address || '—');
+  const b = Number.isFinite(d.battery) ? Math.max(0, Math.min(100, Math.round(d.battery))) : null;
+  setText(el.devBatt, b == null ? '—' : `${b}%${b <= 15 ? ' · low' : ''}`);
+  setTone(el.devBattW, b == null ? 'off' : b <= 15 ? 'bad' : b <= 30 ? 'warn' : 'ok');
+  setText(el.devVer, d.version ? (/^\d/.test(d.version) ? `v${d.version}` : String(d.version)) : '—');
+}
+function renderCtl() {
+  if (st.mode !== 'C') return;
+  const open = !!ws && ws.readyState === 1 && st.link === 'open', s = st.dev.state, busy = !!st.ctl.pending, c = st.ctl;
+  setDisabled(el.ctlConnect, !open || busy || !(s == null || s === 'idle' || s === 'disconnected' || s === 'error'));
+  setDisabled(el.ctlDisconnect, !open || busy || s == null || s === 'idle');
+  let txt = c.has ? 'You have control' : c.other ? 'Another client has control' : 'You do not have control';
+  if (c.clients != null) txt += ` · ${c.clients} client${c.clients === 1 ? '' : 's'} connected`;
+  setText(el.ctlNote, txt);
+  setTone(el.ctlNoteW, c.has ? 'ok' : c.other ? 'warn' : 'off');
+  setText(el.ctlMsg, st.dev.message ? `Server: ${st.dev.message}` : '');
+}
+function renderLive(now) {
+  let txt = 'Live', tone = 'ok';
+  if (paused) [txt, tone] = ['Paused', 'warn'];
+  else if (st.link !== 'open') [txt, tone] = ['Offline', 'off'];
+  else if (!st.lastAt) [txt, tone] = ['Waiting for data', 'wait'];
+  else if (now - st.lastAt > 2000) [txt, tone] = [`No data for ${Math.round((now - st.lastAt) / 1000)} s`, 'warn'];
+  setText(el.live, txt);
+  setTone(el.liveW, tone);
+  const idleCtl = st.mode === 'C' && DEV[st.dev.state] && DEV[st.dev.state][1] !== 'ok';
+  setText(el.sigMsg, !visList.length ? 'No channels selected. Use the channel buttons above.'
+    : (paused ? snap : ring).head ? '' : st.link !== 'open' ? OFFLINE : idleCtl ? 'Headset not streaming. Use Connect headset above.' : 'Waiting for EEG data…');
+  setText(el.specMsg, specMsg);
+}
+
+// --- channel tiles, chips and band table ---
+const tiles = [], chips = [];
+let hl = -1, bandRows = [];
+function buildStatic() {
+  for (let i = 0; i < ROWS; i++) {
+    const t = h('div', 'ct'), head = h('div', 'ct-h'), val = h('div', 'ct-v'), v = h('span', null, '—'), r = h('div', 'ct-r', 'No data');
+    t.dataset.state = 'missing';
+    head.append(h('span', null, NAMES[i]));
+    if (i < NCH) head.append(swatch(i));
+    val.append(v, h('span', 'u', 'µV'));
+    t.append(head, val, r);
+    (i < NCH ? el.chTiles : el.refTiles).append(t);
+    tiles.push({ el: t, v, r, s: -1 });
+  }
+  for (let i = 0; i < NCH; i++) {
+    const b = h('button', 'chip');
+    b.type = 'button';
+    b.append(swatch(i), h('span', null, NAMES[i]));
+    b.addEventListener('click', () => { S.visible[i] = !S.visible[i]; onVisChange(); });
+    for (const [ev, v] of [['pointerenter', i], ['pointerleave', -1], ['focus', i], ['blur', -1]]) b.addEventListener(ev, () => { if (hl !== v) { hl = v; specDraw = true; } });
+    chips.push(b);
+    el.chips.append(b);
+  }
+  for (const [text, v] of [['Show all', true], ['Hide all', false]]) {
+    const b = h('button', 'btn small', text);
+    b.type = 'button';
+    b.addEventListener('click', () => { S.visible.fill(v); onVisChange(); });
+    el.chips.append(b);
+  }
+  for (const [g, name, a, b] of BANDS.concat([['α', 'peak', 8, 13]])) {
+    const th = h('th', null, `${g} ${name}`);
+    th.scope = 'col';
+    th.append(h('small', null, `${a}–${b} Hz`));
+    el.bandsHead.append(th);
+  }
+  for (const w of WINDOWS) el.win.append(new Option(`${w} s`, String(w)));
+  for (const s of SCALES) el.scale.append(new Option(s === 'auto' ? 'Auto' : `±${s} µV`, s));
+}
+function onVisChange() {
+  visList = [];
+  for (let i = 0; i < NCH; i++) {
+    chips[i].setAttribute('aria-pressed', String(S.visible[i]));
+    if (S.visible[i]) visList.push(i); else specHas[i] = 0;
+  }
+  el.bandsBody.textContent = '';
+  bandRows = visList.map((ch) => {
+    const tr = h('tr'), th = h('th'), cells = [];
+    th.scope = 'row';
+    th.append(swatch(ch), NAMES[ch]);
+    tr.append(th);
+    for (let b = 0; b < 6; b++) { const td = h('td', null, '—'); cells.push(td); tr.append(td); }
+    el.bandsBody.append(tr);
+    return { ch, cells };
+  });
+  const n = visList.length, chs = `${n} channel${n === 1 ? '' : 's'}`;
+  el.sigCv.setAttribute('aria-label', `EEG traces for ${chs} over the last ${S.windowSec} seconds, ${S.scale === 'auto' ? 'automatic scale' : `±${S.scale} µV per lane`}. Live values are listed in the Channels section.`);
+  el.specCv.setAttribute('aria-label', `Power spectrum from 1 to 60 Hz for ${chs}. Band power values are in the table below.`);
+  save();
+  sigDirty = specDirty = true;
+}
+function renderBands() {
+  for (const { ch, cells } of bandRows) {
+    const ok = specOk[ch], band = specBand[ch];
+    for (let b = 0; b < 5; b++) setText(cells[b], ok && Number.isFinite(band[b]) ? `${band[b].toFixed(1)}%` : '—');
+    setText(cells[5], ok && Number.isFinite(specPeak[ch]) ? `${specPeak[ch].toFixed(1)} Hz` : '—');
+  }
+}
+
+// --- canvas helpers ---
+const P = { ch: [] };
+function readPalette() {
+  const cs = getComputedStyle(document.documentElement), g = (n) => cs.getPropertyValue(`--${n}`).trim();
+  for (const k of ['text', 'muted', 'grid', 'grid2', 'trace', 'cursor', 'band', 'panel']) P[k] = g(k);
+  P.warn = g('warn-t');
+  P.ch = [1, 2, 3, 4, 5, 6].map((i) => g(`c${i}`));
+}
+function fit(cv, ctx, w, hgt) {
+  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1)), W = Math.round(w * dpr), H = Math.round(hgt * dpr);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; cv.style.height = `${hgt}px`; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return dpr;
+}
+function line(ctx, x1, y1, x2, y2) { ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); }
+function keyLine(ctx, ch, x, y) { // channel color key: hue, dashed for CH7-CH12
+  ctx.strokeStyle = P.ch[ch % 6]; ctx.lineWidth = 2; ctx.setLineDash(ch >= 6 ? [4, 2] : []);
+  ctx.beginPath(); line(ctx, x, y, x + 14, y); ctx.stroke(); ctx.setLineDash([]);
+}
+function label(ctx, text, x, y, color, font, align = 'left', base = 'middle') {
+  ctx.fillStyle = color; ctx.font = `${font} ${SANS}`; ctx.textAlign = align; ctx.textBaseline = base;
+  ctx.fillText(text, x, y);
+}
+function tag(ctx, text, x, y, right) { // value readout on a translucent plate
+  ctx.font = `11px ${SANS}`;
+  const w = ctx.measureText(text).width + 8, bx = right ? x - w : x;
+  ctx.globalAlpha = 0.92; ctx.fillStyle = P.panel; ctx.fillRect(bx, y, w, 16); ctx.globalAlpha = 1;
+  label(ctx, text, bx + 4, y + 8.5, P.text, '11px');
+}
+const sigCtx = el.sigCv.getContext('2d'), specCtx = el.specCv.getContext('2d');
+let sigW = 0, specW = 0, hoverSig = null, hoverSpec = null;
+function measure() {
+  const a = el.sigWrap.clientWidth, b = el.specWrap.clientWidth;
+  if (a !== sigW) { sigW = a; sigDirty = true; }
+  if (b !== specW) { specW = b; specDraw = true; }
+}
+
+// --- signal view ---
+const autoS = new Float64Array(NCH), shrinkAt = new Float64Array(NCH);
+function laneScale(ch, s, off, now) {
+  if (S.scale !== 'auto') return Number(S.scale);
+  const target = C.niceScale(s.n ? Math.max(s.max - off, off - s.min) * 1.1 : 0);
+  if (!autoS[ch] || target > autoS[ch]) { autoS[ch] = target; shrinkAt[ch] = 0; } // grow at once
+  else if (target < autoS[ch]) { // shrink only after 1.5 s, so the scale does not flicker
+    if (!shrinkAt[ch]) shrinkAt[ch] = now;
+    else if (now - shrinkAt[ch] > 1500) { autoS[ch] = target; shrinkAt[ch] = 0; }
+  } else shrinkAt[ch] = 0;
+  return autoS[ch];
+}
+// One lane: a min/max envelope per device-pixel column, or a polyline when samples are sparse.
+function trace(ctx, src, ch, start, end, Wn, x0, pw, mid, k, off, dpr) {
+  const d = src.data[ch], cap = src.cap, first = Math.max(start, end - src.size), cols = Math.max(1, Math.floor(pw * dpr)), spc = Wn / cols, dx = pw / cols;
+  let pen = false;
+  ctx.beginPath();
+  for (let c = Math.max(0, Math.floor((first - start) / spc)); c < cols; c++) {
+    const a = Math.max(first, start + Math.floor(c * spc)), b = Math.min(end, start + Math.floor((c + 1) * spc));
+    if (a >= b) continue; // no sample in this column
+    let mn = Infinity, mx = -Infinity;
+    for (let i = a; i < b; i++) { const v = d[i % cap]; if (v < mn) mn = v; if (v > mx) mx = v; } // NaN never compares true
+    if (mn === Infinity) { pen = false; continue; } // gap
+    const x = x0 + (c + 0.5) * dx, y1 = mid - (mx - off) * k, y2 = mid - (mn - off) * k;
+    if (pen) ctx.lineTo(x, y1); else { ctx.moveTo(x, y1); pen = true; }
+    if (y2 - y1 > 0.25) ctx.lineTo(x, y2);
+  }
+  ctx.stroke();
+}
+function drawSignals(now) {
+  const w = sigW;
+  if (w < 200) return;
+  const src = paused ? snap : ring, ctx = sigCtx, laneH = LANE_H[S.lane], n = visList.length, win = S.windowSec;
+  const plotH = Math.max(n, 3) * laneH, hgt = PAD_T + plotH + AXIS_H, dpr = fit(el.sigCv, ctx, w, hgt);
+  const x0 = GUT, pw = w - GUT - PAD_R, yEnd = PAD_T + plotH, Wn = win * FS, end = src.head, start = end - Wn;
+  ctx.clearRect(0, 0, w, hgt);
+  ctx.lineWidth = 1; ctx.strokeStyle = P.grid; ctx.beginPath();
+  for (let s = 0, step = win <= 2 ? 0.5 : win <= 10 ? 1 : 2; s <= win + 1e-9; s += step) { // seconds grid and time axis
+    const x = Math.round(x0 + pw - (s / win) * pw) + 0.5;
+    line(ctx, x, PAD_T, x, yEnd);
+    label(ctx, s === 0 ? '0 s' : `${MINUS}${s} s`, x, yEnd + 6, P.muted, '11px', s === 0 ? 'right' : s > win - 1e-9 ? 'left' : 'center', 'top');
+  }
+  ctx.stroke();
+  for (let li = 0; li < n; li++) {
+    const ch = visList[li], top = PAD_T + li * laneH, mid = top + laneH / 2, ym = Math.round(mid) + 0.5;
+    const s = src.stats(ch, Wn, scratch), off = S.removeDC && s.n ? s.mean : 0, sc = laneScale(ch, s, off, now);
+    if (li < n - 1) { ctx.strokeStyle = P.grid2; ctx.beginPath(); line(ctx, 0, Math.round(top + laneH) - 0.5, w, Math.round(top + laneH) - 0.5); ctx.stroke(); }
+    ctx.strokeStyle = P.grid; ctx.setLineDash([2, 4]); ctx.beginPath(); line(ctx, x0, ym, x0 + pw, ym); ctx.stroke(); ctx.setLineDash([]);
+    if (s.n) {
+      ctx.save(); ctx.beginPath(); ctx.rect(x0, top + 1, pw, laneH - 2); ctx.clip();
+      ctx.strokeStyle = P.trace; ctx.lineWidth = S.lane === 'tall' ? 1.25 : 1; ctx.lineJoin = 'round';
+      trace(ctx, src, ch, start, end, Wn, x0, pw, mid, (laneH / 2 - 3) / sc, off, dpr);
+      ctx.restore();
+    }
+    const ly = mid - (laneH >= 60 ? 8 : 6); // lane label: color key, name, RMS or lead-off
+    keyLine(ctx, ch, 12, ly);
+    label(ctx, NAMES[ch], 32, ly, P.text, '600 12px');
+    if (lstate[ch] === C.LEADOFF) label(ctx, 'Lead-off', 12, ly + 15, P.warn, '11px');
+    else label(ctx, Number.isFinite(rms[ch]) ? `RMS ${fmtUv(rms[ch])} µV` : 'No data', 12, ly + 15, P.muted, '11px');
+    if (S.scale === 'auto') label(ctx, `±${fmtUv(sc).replace(/\.0$/, '')} µV`, x0 + pw - 4, top + 3, P.muted, '11px', 'right', 'top');
+  }
+  if (hoverSig && n && hoverSig.x >= x0 && hoverSig.x <= x0 + pw) { // cursor readout
+    const x = Math.round(hoverSig.x) + 0.5, i = Math.floor(start + ((hoverSig.x - x0) / pw) * Wn), right = hoverSig.x > x0 + pw - 110;
+    ctx.strokeStyle = P.cursor; ctx.lineWidth = 1; ctx.beginPath(); line(ctx, x, PAD_T, x, yEnd); ctx.stroke();
+    tag(ctx, `${signed((i - end + 1) / FS, 3)} s`, right ? x - 4 : x + 4, yEnd + 3, right);
+    if (i >= end - src.size && i < end) {
+      for (let li = 0; li < n; li++) {
+        const v = src.at(visList[li], i);
+        tag(ctx, v === v ? `${fmtUv(v)} µV` : 'gap', right ? x - 6 : x + 6, PAD_T + li * laneH + 3, right);
+      }
+    }
+  }
+}
+
+// --- spectrum view ---
+const psd = C.makePSD(SPEC_N, FS), xbuf = new Float64Array(SPEC_N), pbuf = new Float64Array(SPEC_N / 2 + 1);
+const perCh = (n) => Array.from({ length: NCH }, () => new Float64Array(n));
+const specAvg = perCh(SPEC_N / 2 + 1), specDb = perCh(SPEC_N / 2 + 1), specBand = perCh(5);
+const specPeak = new Float64Array(NCH).fill(NaN), specHas = new Uint8Array(NCH), specOk = new Uint8Array(NCH);
+let specRange = null, specHead = -1, specMsg = '';
+function computeSpectrum() {
+  const src = paused ? snap : ring;
+  specOk.fill(0);
+  if (!visList.length) { specMsg = 'No channels selected. Use the channel buttons above.'; return; }
+  if (src.size < SPEC_N) {
+    specMsg = src.head || st.link === 'open' ? `Collecting data: ${Math.floor((src.size / SPEC_N) * 100)}% of the first 2.05 s` : OFFLINE;
+    return;
+  }
+  let lo = Infinity, hi = -Infinity;
+  for (const ch of visList) {
+    if (src.copyLast(ch, SPEC_N, xbuf) > SPEC_N / 2) continue; // mostly lead-off or dropped
+    psd(xbuf, pbuf);
+    const avg = specAvg[ch], db = specDb[ch], band = specBand[ch];
+    if (specHas[ch]) for (let k = 0; k < avg.length; k++) avg[k] = 0.5 * avg[k] + 0.5 * pbuf[k]; // light averaging
+    else avg.set(pbuf);
+    specHas[ch] = specOk[ch] = 1;
+    band.fill(0);
+    let total = 0;
+    for (let k = K_LO; k <= K_HI; k++) {
+      db[k] = 10 * Math.log10(avg[k] + 1e-12);
+      if (k < K_A || k > K_B) continue;
+      const f = k * DF;
+      lo = Math.min(lo, db[k]);
+      hi = Math.max(hi, db[k]);
+      total += avg[k];
+      band[f < 4 ? 0 : f < 8 ? 1 : f < 13 ? 2 : f < 30 ? 3 : 4] += avg[k];
+    }
+    for (let b = 0; b < 5; b++) band[b] = total > 0 ? (100 * band[b]) / total : NaN;
+    specPeak[ch] = C.peakFrequency(avg, K_ALPHA0, K_ALPHA1, DF);
+  }
+  if (!(hi >= lo)) { specMsg = 'Too many gaps in the last 2 s (lead-off or dropped packets)'; return; }
+  specMsg = '';
+  const nlo = Math.floor((lo - 2) / 10) * 10, nhi = Math.ceil((hi + 2) / 10) * 10; // 10 dB steps with hysteresis
+  if (!specRange || nlo < specRange.lo || nhi > specRange.hi || nlo - specRange.lo >= 20 || specRange.hi - nhi >= 20) specRange = { lo: nlo, hi: nhi };
+}
+function drawSpectrum() {
+  const w = specW;
+  if (w < 200) return;
+  const hgt = Math.round(Math.min(380, Math.max(240, w * 0.36))), ctx = specCtx;
+  fit(el.specCv, ctx, w, hgt);
+  ctx.clearRect(0, 0, w, hgt);
+  const L = 48, T = 26, pw = w - L - 14, ph = hgt - T - 30, yr = specRange || { lo: -20, hi: 40 };
+  const fx = (f) => L + ((f - F_LO) / (F_HI - F_LO)) * pw, fy = (d) => T + ((yr.hi - d) / (yr.hi - yr.lo)) * ph;
+  BANDS.forEach(([g, name, a, b], i) => { // shaded bands with labels (Greek letter only when narrow)
+    const xa = fx(a), xb = fx(b), full = `${g} ${name}`;
+    if (i % 2 === 0) { ctx.fillStyle = P.band; ctx.fillRect(xa, T, xb - xa, ph); }
+    ctx.font = `600 10.5px ${SANS}`;
+    label(ctx, ctx.measureText(full).width + 6 < xb - xa ? full : g, (xa + xb) / 2, T - 12, P.muted, '600 10.5px', 'center');
+  });
+  ctx.strokeStyle = P.grid; ctx.lineWidth = 1; ctx.beginPath();
+  for (let d = yr.lo; d <= yr.hi; d += 10) {
+    const y = Math.round(fy(d)) + 0.5;
+    line(ctx, L, y, L + pw, y);
+    label(ctx, signed(d, 0), L - 7, y, P.muted, '11px', 'right');
+  }
+  for (const f of [1, 10, 20, 30, 40, 50, 60]) {
+    const x = Math.round(fx(f)) + 0.5;
+    line(ctx, x, T, x, T + ph);
+    label(ctx, f === 60 ? '60 Hz' : String(f), f === 60 ? x + 4 : x, T + ph + 7, P.muted, '11px', f === 60 ? 'right' : 'center', 'top');
+  }
+  ctx.stroke();
+  label(ctx, 'dB', L - 7, T - 12, P.muted, '11px', 'right');
+  ctx.strokeStyle = P.grid2; ctx.beginPath();
+  for (const f of [4, 8, 13, 30]) { const x = Math.round(fx(f)) + 0.5; line(ctx, x, T, x, T + ph); }
+  ctx.stroke();
+  const hlOn = hl >= 0 && S.visible[hl] && specOk[hl];
+  ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+  for (const ch of hlOn ? visList.filter((c) => c !== hl).concat(hl) : visList) { // highlighted channel last, on top
+    if (!specOk[ch]) continue;
+    const db = specDb[ch];
+    ctx.strokeStyle = P.ch[ch % 6]; ctx.setLineDash(ch >= 6 ? [5, 3] : []);
+    ctx.globalAlpha = hlOn && ch !== hl ? 0.2 : 1; ctx.lineWidth = hlOn && ch === hl ? 2.5 : 1.5;
+    ctx.beginPath();
+    for (let k = K_LO; k <= K_HI; k++) { const x = fx(k * DF), y = fy(db[k]); if (k === K_LO) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+    ctx.stroke();
+  }
+  ctx.restore();
+  const rows = visList.filter((i) => specOk[i]);
+  if (!hoverSpec || hoverSpec.x < L || hoverSpec.x > L + pw || !rows.length) return;
+  const k = Math.min(K_B, Math.max(K_A, Math.round((F_LO + ((hoverSpec.x - L) / pw) * (F_HI - F_LO)) / DF))), x = Math.round(fx(k * DF)) + 0.5;
+  const bw = 118, bh = 24 + rows.length * 15, bx = x < L + pw * 0.6 ? x + 10 : x - bw - 10; // readout plate
+  ctx.strokeStyle = P.cursor; ctx.lineWidth = 1; ctx.beginPath(); line(ctx, x, T, x, T + ph); ctx.stroke();
+  ctx.globalAlpha = 0.95; ctx.fillStyle = P.panel; ctx.fillRect(bx, T + 4, bw, bh); ctx.globalAlpha = 1;
+  ctx.strokeStyle = P.grid2; ctx.strokeRect(bx + 0.5, T + 4.5, bw - 1, bh - 1);
+  label(ctx, `${(k * DF).toFixed(1)} Hz`, bx + 9, T + 16, P.text, '600 11px');
+  rows.forEach((i, r) => {
+    const y = T + 33 + r * 15;
+    keyLine(ctx, i, bx + 9, y);
+    label(ctx, NAMES[i], bx + 30, y, P.muted, '11px');
+    label(ctx, `${signed(specDb[i][k], 1)} dB`, bx + bw - 9, y, P.text, '11px', 'right');
+  });
+}
+
+// --- animation loop ---
+let lastDraw = 0, lastSpec = 0;
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (document.hidden) return;
+  if (S.tab === 'signals') {
+    if (sigDirty || (dataDirty && !paused && t - lastDraw >= 15)) {
+      sigDirty = dataDirty = false; lastDraw = t;
+      drawSignals(t);
+    }
+  } else if (specDirty || (!paused && ring.head !== specHead && t - lastSpec >= 500)) {
+    specDirty = specDraw = false; lastSpec = t; specHead = ring.head;
+    computeSpectrum(); renderBands(); drawSpectrum();
+  } else if (specDraw) { specDraw = false; drawSpectrum(); }
+}
+
+// --- controls ---
+function setPaused(p) {
+  paused = p; snap = p ? ring.clone() : null; // freeze the display; the live ring keeps buffering
+  el.pauseBtn.setAttribute('aria-pressed', String(p));
+  el.pauseBtn.textContent = p ? 'Resume' : 'Pause';
+  sigDirty = specDirty = true;
+  renderLive(performance.now());
+}
+function selectTab(name, focus) {
+  S.tab = name; save();
+  for (const [tab, panel, id] of [[el.tabSignals, el.panelSignals, 'signals'], [el.tabSpectrum, el.panelSpectrum, 'spectrum']]) {
+    const on = id === name;
+    tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
+    panel.hidden = !on;
+    if (on && focus) tab.focus();
+  }
+  measure(); sigDirty = specDirty = true;
+}
+const mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+function applyTheme() {
+  document.documentElement.dataset.theme = S.theme === 'dark' || (S.theme === 'auto' && !!mq && mq.matches) ? 'dark' : 'light';
+  setText(el.themeTxt, { auto: 'Auto', light: 'Light', dark: 'Dark' }[S.theme]);
+  readPalette(); sigDirty = specDirty = true;
+}
+function command(type, data, text) {
+  if (!send(type, data)) return;
+  Object.assign(st.ctl, { pending: type, pendingAt: performance.now() });
+  note(text); renderCtl();
+}
+
+buildStatic();
+// Controls start from the validated settings, so the first draw matches them.
+el.win.value = String(S.windowSec); el.scale.value = S.scale; el.lane.value = S.lane; el.dc.checked = S.removeDC;
+el.logFilter.value = el.logList.dataset.min = String(S.logMin); el.ctlLevel.value = S.ctlLevel; el.ctlAuto.checked = S.ctlAuto; el.wsUrl.value = curUrl;
+applyTheme();
+onVisChange();
+selectTab(S.tab);
+
+const onChange = (e, fn) => e.addEventListener('change', () => { fn(); save(); });
+onChange(el.win, () => { S.windowSec = Number(el.win.value); onVisChange(); });
+onChange(el.scale, () => { S.scale = el.scale.value; autoS.fill(0); onVisChange(); });
+onChange(el.lane, () => { S.lane = el.lane.value; sigDirty = true; });
+onChange(el.dc, () => { S.removeDC = el.dc.checked; autoS.fill(0); sigDirty = true; });
+onChange(el.logFilter, () => { S.logMin = Number(el.logFilter.value); el.logList.dataset.min = el.logFilter.value; });
+onChange(el.ctlLevel, () => { S.ctlLevel = el.ctlLevel.value; });
+onChange(el.ctlAuto, () => { S.ctlAuto = el.ctlAuto.checked; });
+el.pauseBtn.addEventListener('click', () => setPaused(!paused));
+el.clearBtn.addEventListener('click', () => {
+  ring.clear();
+  if (paused) snap = ring.clone();
+  autoS.fill(0); specHas.fill(0); specOk.fill(0); specRange = null;
+  sigDirty = specDirty = true;
+});
+el.logClear.addEventListener('click', () => { logQ.length = 0; el.logList.textContent = ''; setText(el.logCount, '0 entries'); });
+el.ctlConnect.addEventListener('click', () => {
+  const data = { auto_reconnect: el.ctlAuto.checked, log_level: el.ctlLevel.value };
+  command('connect', data, `Sent connect (auto-reconnect ${data.auto_reconnect ? 'on' : 'off'}, log level ${data.log_level})`);
+});
+el.ctlDisconnect.addEventListener('click', () => command('disconnect', {}, 'Sent disconnect'));
+el.linkForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const u = el.wsUrl.value.trim();
+  if (want && u === curUrl) return disconnect();
+  userConnect(u);
+});
+el.wsUrl.addEventListener('input', renderLink);
+el.themeBtn.addEventListener('click', () => { S.theme = { auto: 'light', light: 'dark', dark: 'auto' }[S.theme]; save(); applyTheme(); });
+if (mq) mq.addEventListener('change', () => { if (S.theme === 'auto') applyTheme(); });
+for (const [tab, name] of [[el.tabSignals, 'signals'], [el.tabSpectrum, 'spectrum']]) {
+  tab.addEventListener('click', () => selectTab(name));
+  tab.addEventListener('keydown', (e) => { // arrow keys, Home and End move between tabs
+    const next = { ArrowLeft: 0, ArrowRight: 0, Home: 'signals', End: 'spectrum' }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    selectTab(next || (S.tab === 'signals' ? 'spectrum' : 'signals'), true);
+  });
+}
+el.sigCv.addEventListener('pointermove', (e) => { hoverSig = { x: e.offsetX }; sigDirty = true; });
+el.sigCv.addEventListener('pointerleave', () => { hoverSig = null; sigDirty = true; });
+el.specCv.addEventListener('pointermove', (e) => { hoverSpec = { x: e.offsetX }; specDraw = true; });
+el.specCv.addEventListener('pointerleave', () => { hoverSpec = null; specDraw = true; });
+const ro = new ResizeObserver(measure);
+ro.observe(el.sigWrap); ro.observe(el.specWrap);
+
+if (target.rejected) note(`Ignored ?ws=${clip(target.rejected, 80)}: it must start with ws:// or wss://`, 'WARNING');
+if (FROM_FILE) note(FILE_HINT);
+if (target.auto) userConnect(curUrl); else setLink('idle');
+measure(); tick();
+setInterval(tick, 250);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

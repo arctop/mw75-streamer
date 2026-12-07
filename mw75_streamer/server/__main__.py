@@ -6,6 +6,7 @@ Command-line interface for starting the MW75 WebSocket server.
 
 import argparse
 import asyncio
+import logging
 import sys
 
 from .. import __version__
@@ -26,6 +27,10 @@ Examples:
   mw75-server --host 0.0.0.0        # Listen on all interfaces
   mw75-server --mock                # Simulated headset, no hardware needed
 
+Dashboard:
+  Open http://localhost:8080/ (or your --host/--port) for a live view with
+  Connect and Disconnect buttons.
+
 WebSocket Protocol:
   Multiple clients can connect simultaneously. One client controls device connection.
   Client commands:
@@ -45,6 +50,18 @@ WebSocket Protocol:
 
     parser.add_argument("--host", default="localhost", help="Host to bind to (default: localhost)")
 
+    parser.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[],
+        metavar="ORIGIN",
+        help=(
+            "also accept browser connections from this origin, for example "
+            "https://app.example.com (repeatable; '*' accepts any origin). Pages served "
+            "by this computer and clients that are not browsers are always accepted"
+        ),
+    )
+
     parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose logging")
 
     parser.add_argument(
@@ -57,8 +74,10 @@ WebSocket Protocol:
 
     args = parser.parse_args()
 
-    # Setup logging
-    setup_logging(args.verbose, "mw75_server")
+    # The server prints its progress; package logs show warnings (everything with -v)
+    package_logger = setup_logging(args.verbose, "mw75_streamer")
+    if not args.verbose:
+        package_logger.setLevel(logging.WARNING)
     logger = get_logger(__name__)
 
     # Check platform support (skip check if using mock)
@@ -70,7 +89,12 @@ WebSocket Protocol:
 
     try:
         # Create and start server
-        server = MW75WebSocketServer(host=args.host, port=args.port, use_mock=args.mock)
+        server = MW75WebSocketServer(
+            host=args.host,
+            port=args.port,
+            use_mock=args.mock,
+            allowed_origins=args.allow_origin,
+        )
         await server.start()
 
     except KeyboardInterrupt:

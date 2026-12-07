@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from ..config import EEG_EVENT_ID, NUM_EEG_CHANNELS, PACKET_SIZE, SYNC_BYTE
+from ..config import EEG_EVENT_ID, EEG_SAMPLE_RATE_HZ, NUM_EEG_CHANNELS, PACKET_SIZE, SYNC_BYTE
 from ..utils.logging import get_logger
 
 
@@ -100,47 +100,43 @@ class MockRFCOMMManager:
             True (always succeeds for mock)
         """
         self.logger.info(f"Mock RFCOMM connecting to {self.device_name}...")
+        self.should_stop = False
         self.connected = True
         self.logger.info("Mock RFCOMM connected successfully")
         return True
 
     def _streaming_loop(self) -> None:
         """
-        Generate EEG packets at ~500Hz (2ms intervals)
+        Generate EEG packets at 500 Hz
 
-        Uses precise timing with perf_counter and dynamic sleep adjustment
-        to maintain consistent packet rate.
+        Packets follow a fixed schedule, so a late wake-up is made up by sending
+        the next packet sooner and the average rate stays at 500 Hz. After a long
+        pause (more than 100 ms behind) the schedule restarts instead of bursting.
         """
-        target_interval = 0.002  # 2 milliseconds = 500 Hz
-        self.logger.info("Mock streaming loop started (target: 500 Hz)")
+        interval = 1.0 / EEG_SAMPLE_RATE_HZ
+        self.logger.info(f"Mock streaming loop started (target: {EEG_SAMPLE_RATE_HZ:g} Hz)")
 
         packet_count = 0
-        start_time = time.perf_counter()
+        start_time = next_send = time.perf_counter()
 
         while not self.should_stop:
-            loop_start = time.perf_counter()
-
-            # Generate and send packet
-            packet = build_eeg_packet(self.counter)
-            self.data_callback(packet)
-
-            # Increment counter (wraps at 256)
+            self.data_callback(build_eeg_packet(self.counter))
             self.counter = (self.counter + 1) % 256
             packet_count += 1
 
             # Log statistics every 5 seconds
-            if packet_count % 2500 == 0:  # 2500 packets ≈ 5 seconds at 500Hz
-                elapsed = time.perf_counter() - start_time
-                actual_rate = packet_count / elapsed
+            if packet_count % 2500 == 0:
+                actual_rate = packet_count / (time.perf_counter() - start_time)
                 self.logger.debug(
                     f"Mock streaming: {packet_count} packets, actual rate: {actual_rate:.1f} Hz"
                 )
 
-            # Sleep for remainder of interval
-            elapsed = time.perf_counter() - loop_start
-            sleep_time = max(0, target_interval - elapsed)
-            if sleep_time > 0:
-                time.sleep(sleep_time)
+            next_send += interval
+            delay = next_send - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            elif delay < -0.1:
+                next_send = time.perf_counter()
 
     def run_until_stopped(self) -> None:
         """
@@ -184,17 +180,14 @@ class MockRFCOMMManager:
         self.should_stop = True
 
     def close(self) -> None:
-        """Close mock RFCOMM connection and cleanup"""
+        """Stop streaming and close the mock connection; safe from any thread"""
+        # should_stop stays set until the next connect() so a running loop always sees it
+        self.should_stop = True
+        thread = self.streaming_thread
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
         if self.connected:
-            try:
-                self.logger.info("Closing mock RFCOMM connection...")
-                self.stop()
-                self.connected = False
-                self.should_stop = False  # Reset for potential reuse
-                self.logger.info("Mock RFCOMM connection closed")
-            except Exception as e:
-                self.logger.error(f"Error closing mock RFCOMM: {e}")
+            self.connected = False
+            self.logger.info("Mock RFCOMM connection closed")
         else:
             self.logger.debug("No mock RFCOMM connection to close")
-            # Still reset state even if not connected
-            self.should_stop = False

@@ -6,23 +6,20 @@ Provides WebSocket test servers for validating EEG streaming functionality.
 
 import asyncio
 import json
-import os
 import sys
 import time
 import webbrowser
 from datetime import datetime
 from typing import Any
 
-# WebSocket imports with fallback
-try:
-    import websockets
-
-    WEBSOCKETS_AVAILABLE = True
-except ImportError:
-    WEBSOCKETS_AVAILABLE = False
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
 
 from ..data.packet_processor import is_lead_off
 from ..utils.logging import get_logger
+from ..web import dashboard_request_handler
+
+BROWSER_PATH = "/browser"  # WebSocket path for dashboards; every other path is a streamer
 
 
 class SimpleWebSocketServer:
@@ -42,9 +39,6 @@ class SimpleWebSocketServer:
         self.verbose = verbose
         self.packet_count = 0
         self.logger = get_logger(__name__)
-
-        if not WEBSOCKETS_AVAILABLE:
-            raise ImportError("websockets library not found. Install with: pip install websockets")
 
     async def handle_connection(self, websocket: Any) -> None:
         """Handle WebSocket connections"""
@@ -83,7 +77,7 @@ class SimpleWebSocketServer:
                 except json.JSONDecodeError:
                     self.logger.error(f"Invalid JSON in packet #{self.packet_count}")
 
-        except websockets.exceptions.ConnectionClosed:
+        except ConnectionClosed:
             self.logger.info(f"Connection closed. Total packets received: {self.packet_count}")
 
     async def start(self) -> None:
@@ -91,10 +85,10 @@ class SimpleWebSocketServer:
         self.logger.info("Simple MW75 EEG WebSocket Test Server")
         self.logger.info(f"Starting on ws://{self.host}:{self.port}")
         self.logger.info("Connect with:")
-        self.logger.info(f"   python -m mw75_streamer -ws ws://{self.host}:{self.port}")
+        self.logger.info(f"   mw75-streamer --ws ws://{self.host}:{self.port}")
         self.logger.info("\n" + "=" * 70)
 
-        async with websockets.serve(self.handle_connection, self.host, self.port):
+        async with serve(self.handle_connection, self.host, self.port):
             self.logger.info(f"Server ready! Listening on ws://{self.host}:{self.port}")
             self.logger.info("Press Ctrl+C to stop")
             await asyncio.Future()  # Run forever
@@ -136,8 +130,11 @@ class WebSocketTestServer:
 
         self.logger = get_logger(__name__)
 
-        if not WEBSOCKETS_AVAILABLE:
-            raise ImportError("websockets library not found. Install with: pip install websockets")
+    @property
+    def dashboard_url(self) -> str:
+        """Address of the dashboard page served by this server"""
+        host = "localhost" if self.host in ("", "0.0.0.0", "::") else self.host
+        return f"http://{host}:{self.port}/"
 
     async def handle_client(self, websocket: Any) -> None:
         """Handle incoming WebSocket connections"""
@@ -146,7 +143,7 @@ class WebSocketTestServer:
         self.logger.info(f"Client connected: {client_address}, Path: {path}")
 
         # Determine client type based on path
-        is_browser_client = path == "/browser" or "browser" in path.lower()
+        is_browser_client = BROWSER_PATH in path.lower()
         if is_browser_client:
             self.browser_clients.add(websocket)
             self.browser_client_count += 1
@@ -160,7 +157,7 @@ class WebSocketTestServer:
                 # EEG streamer client - process incoming data
                 await self._handle_eeg_client(websocket)
 
-        except websockets.exceptions.ConnectionClosed:
+        except ConnectionClosed:
             self.logger.info(f"Client disconnected: {client_address}")
         except Exception as e:
             self.logger.error(f"Error handling client {client_address}: {e}")
@@ -173,7 +170,7 @@ class WebSocketTestServer:
         try:
             # Just keep the connection alive for browser clients
             await websocket.wait_closed()
-        except websockets.exceptions.ConnectionClosed:
+        except ConnectionClosed:
             pass
 
     async def _handle_eeg_client(self, websocket: Any) -> None:
@@ -317,7 +314,7 @@ class WebSocketTestServer:
         for client in self.browser_clients:
             try:
                 await client.send(message)
-            except websockets.exceptions.ConnectionClosed:
+            except ConnectionClosed:
                 disconnected.add(client)
             except Exception as e:
                 self.logger.error(f"Error broadcasting to browser client: {e}")
@@ -332,8 +329,10 @@ class WebSocketTestServer:
             while True:
                 # Use asyncio to read from stdin without blocking
                 line = await asyncio.to_thread(sys.stdin.readline)
-                if not line:  # EOF
-                    break
+                if not line:
+                    # No terminal input (for example, started in the background):
+                    # keep serving until interrupted
+                    await asyncio.Future()
 
                 command = line.strip().lower()
 
@@ -352,22 +351,16 @@ class WebSocketTestServer:
             pass
 
     def _open_browser(self) -> None:
-        """Open the EEG test client in the default browser"""
-        # Find the HTML test client file
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        html_file = os.path.join(current_dir, "eeg_test_client.html")
-
-        if os.path.exists(html_file):
-            file_url = f"file://{html_file}"
-            self.logger.info(f"Opening browser with EEG test client: {html_file}")
-            try:
-                webbrowser.open(file_url)
-                self.logger.info("Browser opened successfully")
-            except Exception as e:
-                self.logger.error(f"Failed to open browser: {e}")
-                self.logger.info(f"Manually open: {html_file}")
+        """Open the dashboard in the default browser"""
+        url = self.dashboard_url
+        try:
+            opened = webbrowser.open(url)
+        except webbrowser.Error:
+            opened = False
+        if opened:
+            self.logger.info(f"Dashboard opened in your browser: {url}")
         else:
-            self.logger.error(f"HTML test client not found: {html_file}")
+            self.logger.info(f"Open the dashboard in a browser: {url}")
 
     def _show_stats(self) -> None:
         """Display comprehensive session statistics"""
@@ -479,7 +472,7 @@ class WebSocketTestServer:
     def _show_help(self) -> None:
         """Show available keyboard commands"""
         self.logger.info("\nAvailable Commands:")
-        self.logger.info("   b, browser  - Open EEG test client in browser")
+        self.logger.info("   b, browser  - Open the dashboard in a browser")
         self.logger.info("   s, stats    - Display session statistics")
         self.logger.info("   h, help     - Show this help message")
         self.logger.info("   q, quit     - Stop the server")
@@ -492,15 +485,21 @@ class WebSocketTestServer:
         self.logger.info("Advanced MW75 EEG WebSocket Test Server")
         self.logger.info(f"Starting on ws://{self.host}:{self.port}")
         self.logger.info("Connect EEG streamer with:")
-        self.logger.info(f"   python -m mw75_streamer -ws ws://{self.host}:{self.port}")
-        self.logger.info("Connect browser client to:")
-        self.logger.info(f"   ws://{self.host}:{self.port}/browser")
+        self.logger.info(f"   mw75-streamer --ws ws://{self.host}:{self.port}")
+        self.logger.info(f"Dashboard: {self.dashboard_url}")
         self.logger.info("\n" + "=" * 70)
 
         # Start keyboard input handler
         keyboard_task = None
 
-        async with websockets.serve(self.handle_client, self.host, self.port):
+        async with serve(
+            self.handle_client,
+            self.host,
+            self.port,
+            process_request=dashboard_request_handler(
+                BROWSER_PATH, origin_hint="Only pages served by this computer may connect."
+            ),
+        ):
             self.logger.info(f"Server ready! Listening on ws://{self.host}:{self.port}")
             self.logger.info(
                 "Commands: Press 'b' for browser, 's' for stats, 'h' for help, Ctrl+C to stop"

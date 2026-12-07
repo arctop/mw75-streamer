@@ -29,9 +29,8 @@ Examples:
 Usage:
   1. Start the test server
   2. In another terminal: mw75-streamer --ws ws://localhost:8080 (add --mock without hardware)
-  3. For browser visualization:
-     - Advanced server: Press 'b' + Enter to auto-open browser
-     - Or manually open eeg_test_client.html in browser
+  3. For browser visualization (advanced server):
+     - Open http://localhost:8080/ (or press 'b' + Enter)
         """,
     )
 

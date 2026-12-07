@@ -7,7 +7,6 @@ Clean main function and CLI interface for the MW75 EEG streamer.
 import argparse
 import asyncio
 import logging
-import os
 import sys
 import time
 import webbrowser
@@ -100,6 +99,7 @@ class MW75Streamer:
 
         # Panel server relay and runtime stats
         self.panel_server = panel_server
+        self._announced_streaming = False
         self.last_counter: int | None = None
         self.dropped_packets: int = 0
         self._rate_times: list[float] = []
@@ -190,6 +190,9 @@ class MW75Streamer:
 
         # Relay to panel if clients are connected
         if self.panel_server:
+            if not self._announced_streaming:
+                self._announced_streaming = True
+                self._publish_device_state("streaming")
             # Lightweight rate tracking (packets per 5s window)
             now = time.time()
             self._rate_times.append(now)
@@ -237,8 +240,10 @@ class MW75Streamer:
         Returns:
             True if streaming completed successfully, False otherwise
         """
+        success = False
         try:
             self.logger.info("MW75 EEG Streamer - Starting...")
+            self._publish_device_state("connecting")
 
             if self.use_mock:
                 # Mock mode - create and run mock RFCOMM manager
@@ -247,13 +252,31 @@ class MW75Streamer:
                 # Real device mode
                 success = await self.device.connect_and_stream()
 
-            return bool(success)
+            success = bool(success)
+            return success
 
         except Exception as e:
             self.logger.error(f"Error during streaming: {e}")
             return False
         finally:
             await self._cleanup()
+            self._publish_device_state("stopped" if success else "error")
+
+    def _publish_device_state(self, state: str) -> None:
+        """Tell the dashboard about the headset (no-op without ``--browser``)"""
+        if not self.panel_server:
+            return
+        info: dict[str, Any] = {"state": state, "mock": self.use_mock, "version": __version__}
+        if self.use_mock:
+            if self.mock_rfcomm_manager:
+                info["name"] = self.mock_rfcomm_manager.device_name
+                info["address"] = self.mock_rfcomm_manager.device_address
+        elif self.device is not None:
+            ble = self.device.ble_manager
+            info["name"] = ble.device_name
+            info["address"] = self.device.device_address
+            info["battery_level"] = ble.battery_level
+        self.panel_server.publish_device(**info)
 
     async def _start_mock_streaming(self) -> bool:
         """Start mock device streaming"""
@@ -425,11 +448,23 @@ def show_output_configuration(args: argparse.Namespace, logger: Logger) -> None:
     if args.lsl_stream:
         logger.info(f"LSL Stream: {args.lsl_stream} (Lab Streaming Layer)")
     if args.browser:
-        logger.info("Browser dashboard")
+        logger.info(f"Browser dashboard: http://{args.panel_host}:{args.panel_port}/")
     if not (args.csv_file or args.websocket or args.lsl_stream or args.browser):
         logger.info("EEG Data: stdout (console)")
 
     logger.info("Press Ctrl+C to stop streaming")
+
+
+def open_dashboard(url: str, logger: Logger) -> None:
+    """Open the dashboard in the default browser, or tell the user where it is"""
+    try:
+        opened = webbrowser.open(url)
+    except webbrowser.Error:
+        opened = False
+    if opened:
+        logger.info(f"Dashboard opened in your browser: {url}")
+    else:
+        logger.info(f"Open the dashboard in a browser: {url}")
 
 
 async def main(args: argparse.Namespace | None = None) -> int:
@@ -458,60 +493,53 @@ async def main(args: argparse.Namespace | None = None) -> int:
         )
         return 1
 
-    # Optional panel server for browser dashboard
+    # Optional browser dashboard, served over HTTP by the panel server
     panel_server: PanelServer | None = None
     ws_log_handler: WebSocketLogHandler | None = None
-
     if args.browser:
         panel_server = PanelServer(host=args.panel_host, port=args.panel_port)
+        try:
+            panel_server.start_background()
+        except (OSError, RuntimeError) as e:
+            logger.error(f"Could not start the dashboard on port {args.panel_port}: {e}")
+            logger.info("Choose another port with --panel-port")
+            return 1
 
     show_output_configuration(args, logger)
 
     try:
-        streamer = MW75Streamer(
-            csv_file=args.csv_file,
-            extra_file=args.extra_file,
-            websocket_url=args.websocket,
-            lsl_stream_name=args.lsl_stream,
-            panel_server=panel_server,
-            verbose=args.verbose,
-            use_mock=args.mock,
-        )
-    except (ImportError, OSError, RuntimeError) as e:
-        logger.error(f"Could not start the streamer: {e}")
-        return 1
-
-    # Start panel server and open browser if requested
-    if panel_server:
-        # Run the panel server in background to avoid blocking
-        panel_server.start_background()
-        # Attach WebSocket logging handler to top-level package logger
-        top_logger = logging.getLogger("mw75_streamer")
-        ws_log_handler = WebSocketLogHandler(panel_server)
-        ws_log_handler.setLevel(logging.DEBUG if args.verbose else logging.INFO)
-        formatter = logging.Formatter(
-            "%(asctime)s - %(name)s - %(levelname)s - %(message)s", datefmt="%H:%M:%S"
-        )
-        ws_log_handler.setFormatter(formatter)
-        top_logger.addHandler(ws_log_handler)
-
-        # Auto-open panel HTML in browser
         try:
-            panel_html = os.path.join(os.path.dirname(__file__), "panel", "panel.html")
-            webbrowser.open(f"file://{panel_html}")
-        except Exception:
-            logger.warning("Failed to open browser automatically. Open panel/panel.html manually.")
+            streamer = MW75Streamer(
+                csv_file=args.csv_file,
+                extra_file=args.extra_file,
+                websocket_url=args.websocket,
+                lsl_stream_name=args.lsl_stream,
+                panel_server=panel_server,
+                verbose=args.verbose,
+                use_mock=args.mock,
+            )
+        except (ImportError, OSError, RuntimeError) as e:
+            logger.error(f"Could not start the streamer: {e}")
+            return 1
 
-    try:
+        if panel_server:
+            # Forward the package's log records to the dashboard
+            ws_log_handler = WebSocketLogHandler(panel_server)
+            ws_log_handler.setLevel(logging.DEBUG if args.verbose else logging.INFO)
+            ws_log_handler.setFormatter(
+                logging.Formatter(
+                    "%(asctime)s - %(name)s - %(levelname)s - %(message)s", datefmt="%H:%M:%S"
+                )
+            )
+            logging.getLogger("mw75_streamer").addHandler(ws_log_handler)
+            open_dashboard(panel_server.url, logger)
+
         success = await streamer.start_streaming()
     finally:
         if panel_server:
-            try:
-                if ws_log_handler:
-                    logging.getLogger("mw75_streamer").removeHandler(ws_log_handler)
-                panel_server.stop_background()
-            except Exception:
-                pass
+            if ws_log_handler:
+                logging.getLogger("mw75_streamer").removeHandler(ws_log_handler)
+            panel_server.stop_background()
 
     if not success:
         logger.error("Streaming failed")
