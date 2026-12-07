@@ -47,6 +47,18 @@ Usage:
         help="Use advanced server with detailed statistics and browser support",
     )
 
+    parser.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[],
+        metavar="ORIGIN",
+        help=(
+            "advanced mode: also accept connections that send this Origin header, for example "
+            "http://streamer.example.com:8080 (repeatable; '*' accepts any origin). Local "
+            "pages, IP addresses, .local names and clients without an Origin are always accepted"
+        ),
+    )
+
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
@@ -61,7 +73,12 @@ async def run_server(args: argparse.Namespace) -> bool:
         server: SimpleWebSocketServer | WebSocketTestServer
         if args.advanced:
             logger.info("Starting advanced WebSocket test server...")
-            server = WebSocketTestServer(host=args.host, port=args.port, verbose=args.verbose)
+            server = WebSocketTestServer(
+                host=args.host,
+                port=args.port,
+                verbose=args.verbose,
+                allowed_origins=args.allow_origin,
+            )
         else:
             logger.info("Starting simple WebSocket test server...")
             server = SimpleWebSocketServer(host=args.host, port=args.port, verbose=args.verbose)

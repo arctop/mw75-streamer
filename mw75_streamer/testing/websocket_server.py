@@ -7,8 +7,10 @@ Provides WebSocket test servers for validating EEG streaming functionality.
 import asyncio
 import json
 import sys
+import threading
 import time
 import webbrowser
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
@@ -97,7 +99,13 @@ class SimpleWebSocketServer:
 class WebSocketTestServer:
     """Full-featured WebSocket test server with advanced statistics"""
 
-    def __init__(self, host: str = "localhost", port: int = 8080, verbose: bool = False):
+    def __init__(
+        self,
+        host: str = "localhost",
+        port: int = 8080,
+        verbose: bool = False,
+        allowed_origins: Collection[str] = (),
+    ):
         """
         Initialize advanced WebSocket server
 
@@ -105,10 +113,13 @@ class WebSocketTestServer:
             host: Host to bind to
             port: Port to listen on
             verbose: Enable detailed logging output
+            allowed_origins: Extra browser origins to accept (see
+                ``mw75_streamer.web.origin_allowed``)
         """
         self.host = host
         self.port = port
         self.verbose = verbose
+        self.allowed_origins = tuple(allowed_origins)
         self.packet_count = 0
         self.start_time: float | None = None
         self.last_counter = None
@@ -325,10 +336,28 @@ class WebSocketTestServer:
 
     async def _handle_keyboard_input(self) -> None:
         """Handle keyboard input for server commands"""
+        loop = asyncio.get_running_loop()
+        lines: asyncio.Queue[str] = asyncio.Queue()
+
+        def read_lines() -> None:
+            # A daemon thread rather than the event loop's executor: asyncio.run()
+            # waits for executor threads at exit, so a read blocked on the terminal
+            # would keep Ctrl+C from ending the server until Enter was pressed
+            try:
+                for line in sys.stdin:
+                    loop.call_soon_threadsafe(lines.put_nowait, line)
+            except (OSError, ValueError):
+                pass
+            try:
+                loop.call_soon_threadsafe(lines.put_nowait, "")
+            except RuntimeError:
+                pass  # the event loop has already closed
+
+        threading.Thread(target=read_lines, name="stdin-commands", daemon=True).start()
+
         try:
             while True:
-                # Use asyncio to read from stdin without blocking
-                line = await asyncio.to_thread(sys.stdin.readline)
+                line = await lines.get()
                 if not line:
                     # No terminal input (for example, started in the background):
                     # keep serving until interrupted
@@ -497,7 +526,12 @@ class WebSocketTestServer:
             self.host,
             self.port,
             process_request=dashboard_request_handler(
-                BROWSER_PATH, origin_hint="Only pages served by this computer may connect."
+                BROWSER_PATH,
+                allowed_origins=self.allowed_origins,
+                origin_hint=(
+                    "To accept it, restart mw75-test-server with --allow-origin followed by "
+                    "that origin."
+                ),
             ),
         ):
             self.logger.info(f"Server ready! Listening on ws://{self.host}:{self.port}")
