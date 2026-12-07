@@ -327,25 +327,40 @@ class BLEManager:
         await self.client.disconnect()
         self.logger.info("EEG streaming disabled and BLE disconnected")
 
+    async def _find_activated_device(self, device_name: str) -> BLEDevice | None:
+        """
+        Find the headset that was activated: by address, then by name
+
+        The name scan covers a headset whose BLE address (or macOS identifier)
+        changed during the session; it may also match another MW75 nearby.
+        """
+        address = self.device_address
+        name = device_name.upper()
+
+        def same_address(device: BLEDevice, advertisement: AdvertisementData) -> bool:
+            return device.address == address
+
+        def same_name(device: BLEDevice, advertisement: AdvertisementData) -> bool:
+            return name in (device.name or advertisement.local_name or "").upper()
+
+        timeout = BLE_DISCOVERY_TIMEOUT
+        if address:
+            device = await BleakScanner.find_device_by_filter(same_address, timeout=timeout)
+            if device:
+                return device
+            self.logger.debug(f"{device_name} not found at {address}; looking for it by name")
+            timeout /= 2
+        return await BleakScanner.find_device_by_filter(same_name, timeout=timeout)
+
     async def _reconnect_and_disable(self) -> None:
         """Reconnect to BLE and send disable commands to reset device state"""
         if not self.device_name:
             self.logger.warning("Cannot reconnect for cleanup - device name not available")
             return
 
-        address = self.device_address
-        name = self.device_name.upper()
-
-        def is_activated_device(device: BLEDevice, advertisement: AdvertisementData) -> bool:
-            if address:
-                return device.address == address
-            return name in (device.name or advertisement.local_name or "").upper()
-
         try:
             self.logger.debug(f"Scanning for {self.device_name} to send disable commands...")
-            target_device = await BleakScanner.find_device_by_filter(
-                is_activated_device, timeout=BLE_DISCOVERY_TIMEOUT
-            )
+            target_device = await self._find_activated_device(self.device_name)
 
             if not target_device:
                 self.logger.warning(

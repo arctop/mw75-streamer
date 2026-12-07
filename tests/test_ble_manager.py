@@ -270,6 +270,23 @@ def test_cleanup_reconnects_to_the_same_headset_and_disables(delays: list[float]
     assert (manager.client, manager.device_name, manager.device_address) == (None, None, None)
 
 
+def test_cleanup_finds_the_headset_by_name_if_its_address_changed(delays: list[float]) -> None:
+    rotated = BLEDevice("77:88:99:AA:BB:CC", "MW75 Neuro", details=None)
+    manager = BLEManager()
+
+    async def session() -> None:
+        await manager.discover_and_activate()
+        await manager.disconnect_after_activation()
+        FakeScanner.devices = [rotated]
+        await manager.cleanup()
+
+    asyncio.run(session())
+
+    cleanup = FakeClient.instances[-1]
+    assert cleanup.device is rotated
+    assert cleanup.writes == [DISABLE_RAW_MODE_CMD, DISABLE_EEG_CMD]
+
+
 def test_cleanup_tolerates_a_missing_headset(delays: list[float]) -> None:
     manager = BLEManager()
 
