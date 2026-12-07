@@ -60,9 +60,9 @@ Add `--mock` to any command to use synthetic data. Run `mw75-streamer --help` fo
 
 `--browser` serves the dashboard at `http://localhost:8090/` (change it with `--panel-host` and `--panel-port`) and opens it in your default browser. The page connects back over a WebSocket on the same port, needs no internet access, and shows:
 
-- live EEG traces for all 12 channels plus REF and DRL
-- per-channel status, including electrodes without skin contact (lead-off)
-- packet rate, dropped packets and checksum errors
+- live, smoothly scrolling EEG traces for the 12 channels, filtered for viewing (0.5-45 Hz band-pass and a 50/60 Hz mains filter by default; CSV, LSL and WebSocket outputs are never filtered)
+- the latest value and RMS of every channel plus REF and DRL, including electrodes without skin contact (lead-off)
+- packet rate, dropped packets, checksum errors and packet loss; short gaps in the traces are bridged and drawn faded, longer ones shaded
 - headset state, battery level and the streamer's log
 
 The remote-control server and the advanced test server (below) serve the same dashboard.
