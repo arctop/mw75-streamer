@@ -4,11 +4,11 @@ import ctypes
 import socket
 import sys
 import threading
-import time
 from collections.abc import Callable
 
-from ..config import DATA_PACKET_TIMEOUT, RFCOMM_CHANNEL, RFCOMM_CONNECTION_TIMEOUT
+from ..config import RFCOMM_CHANNEL, RFCOMM_CONNECTION_TIMEOUT
 from ..utils.logging import get_logger
+from .stream_watchdog import StreamWatchdog
 
 READ_TIMEOUT = 0.25
 READ_SIZE = 65536
@@ -89,7 +89,9 @@ class RFCOMMManager:
         self.connected = False
         self.device_address: str | None = None
         self.stream_error: str | None = None
+        self.stream_stalled = False
         self.logger = get_logger(__name__)
+        self._watchdog = StreamWatchdog()
         self._socket: socket.socket | None = None
         self._stop_event = threading.Event()
         self._state_lock = threading.Lock()
@@ -111,6 +113,7 @@ class RFCOMMManager:
         self.close()
         self._stop_event.clear()
         self.stream_error = None
+        self.stream_stalled = False
         self.logger.info(f"Looking for paired Bluetooth device: {self.device_name}")
 
         for address in self._find_paired_device_addresses():
@@ -266,12 +269,17 @@ class RFCOMMManager:
         except (AttributeError, OSError) as error:
             self.logger.warning(f"Priority adjustment failed: {error}")
 
-    def _record_stream_failure(self, message: str) -> None:
+    def _record_stream_failure(self, message: str, stalled: bool = False) -> None:
         """Record an abnormal stream end unless a stop was requested."""
         if self._stop_event.is_set():
             return
         self.stream_error = message
+        self.stream_stalled = stalled
         self.logger.error(message)
+
+    def check_stream(self) -> bool:
+        """Return False once the stream has ended abnormally (see ``stream_error``)."""
+        return self.stream_error is None
 
     def run_until_stopped(self) -> None:
         """Receive raw RFCOMM chunks until stopped or the stream fails.
@@ -289,7 +297,7 @@ class RFCOMMManager:
         self.logger.info("Data streaming... Press Ctrl+C to stop")
         self._set_high_priority()
 
-        last_data_time = time.monotonic()
+        self._watchdog.start()
         while not self._stop_event.is_set():
             try:
                 chunk = rfcomm.recv(READ_SIZE)
@@ -299,11 +307,9 @@ class RFCOMMManager:
                 if getattr(error, "errno", None) is not None:
                     self._record_stream_failure(f"RFCOMM read failed: {error}")
                     break
-                idle_time = time.monotonic() - last_data_time
-                if idle_time > DATA_PACKET_TIMEOUT:
-                    self._record_stream_failure(
-                        f"No data received for {idle_time:.1f}s (threshold {DATA_PACKET_TIMEOUT}s)"
-                    )
+                stall = self._watchdog.check()
+                if stall:
+                    self._record_stream_failure(stall, stalled=True)
                     break
                 continue
             except OSError as error:
@@ -314,7 +320,7 @@ class RFCOMMManager:
                 self._record_stream_failure("RFCOMM channel closed by device")
                 break
 
-            last_data_time = time.monotonic()
+            self._watchdog.data_received()
             try:
                 self.data_callback(chunk)
             except Exception as error:

@@ -1,34 +1,129 @@
 """
 BLE Manager for MW75 EEG Streamer
 
-Handles Bluetooth Low Energy device discovery, connection, and activation sequence
-for the MW75 Neuro headphones.
+Finds the headset over Bluetooth Low Energy and sends the GAIA commands that
+start (and, at shutdown, stop) EEG streaming. The EEG data itself arrives on
+the RFCOMM channel, not over BLE.
 """
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any
 
 from bleak import BleakClient, BleakScanner
+from bleak.backends.device import BLEDevice
+from bleak.backends.scanner import AdvertisementData
 
 from ..config import (
     BATTERY_CMD,
     BLE_ACTIVATION_DELAY,
     BLE_BATTERY_COMMAND,
+    BLE_BATTERY_NOTIFICATION,
     BLE_COMMAND_DELAY,
     BLE_DISCOVERY_TIMEOUT,
     BLE_EEG_COMMAND,
+    BLE_FAILURE_CODE,
     BLE_RAW_MODE_COMMAND,
     BLE_SUCCESS_CODE,
-    BLE_UNKNOWN_E0_COMMAND,
     DISABLE_EEG_CMD,
     DISABLE_RAW_MODE_CMD,
     ENABLE_EEG_CMD,
     ENABLE_RAW_MODE_CMD,
+    GAIA_VENDOR_ID,
     MW75_COMMAND_CHAR,
     MW75_DEVICE_NAME_PATTERN,
     MW75_STATUS_CHAR,
 )
 from ..utils.logging import get_logger
+
+
+@dataclass(frozen=True)
+class GaiaResponse:
+    """A GAIA frame received on the MW75 status characteristic"""
+
+    command_id: int
+    """16-bit command id as received (acknowledgements may set extra high bits)"""
+    payload: bytes
+
+    @property
+    def command(self) -> int:
+        """Command byte (low byte of ``command_id``), for example 0x60 for enable EEG"""
+        return self.command_id & 0xFF
+
+
+def parse_gaia_response(data: bytes | bytearray) -> GaiaResponse | None:
+    """
+    Parse a frame from the MW75 status characteristic
+
+    Frames are ``[vendor id (2 bytes), command id (2 bytes), payload...]`` with
+    vendor id 0x099A.
+
+    Args:
+        data: Notification bytes
+
+    Returns:
+        The parsed frame, or None if ``data`` is not an MW75 GAIA frame
+    """
+    if len(data) < 4 or (data[0] << 8 | data[1]) != GAIA_VENDOR_ID:
+        return None
+    return GaiaResponse(command_id=data[2] << 8 | data[3], payload=bytes(data[4:]))
+
+
+@dataclass
+class ActivationState:
+    """
+    What the headset reported while the activation commands were sent
+
+    Acknowledgements are informational. The headset may answer the enable-EEG
+    command with any status, and the raw-mode acknowledgement may arrive late
+    or not at all; the headset streams regardless. Only an explicit failure
+    status (``BLE_FAILURE_CODE``) on the raw-mode acknowledgement means that
+    streaming could not start.
+    """
+
+    eeg_acknowledged: bool = False
+    raw_mode_acknowledged: bool = False
+    raw_mode_failed: bool = False
+    battery_level: int | None = None
+
+    def update(self, response: GaiaResponse) -> str:
+        """
+        Record one response from the headset
+
+        Args:
+            response: Parsed GAIA frame
+
+        Returns:
+            A short description of the response, for logging
+        """
+        payload = response.payload
+        command = response.command
+        if command == BLE_EEG_COMMAND:
+            self.eeg_acknowledged = True
+            return "EEG mode acknowledged"
+        if command == BLE_RAW_MODE_COMMAND:
+            if payload[:1] == bytes([BLE_FAILURE_CODE]):
+                self.raw_mode_failed = True
+                return "Raw mode failed to start"
+            self.raw_mode_acknowledged = True
+            return "Raw mode acknowledged"
+        if command == BLE_BATTERY_COMMAND and len(payload) >= 2 and payload[0] == BLE_SUCCESS_CODE:
+            return self._set_battery_level(payload[1])
+        if command == BLE_BATTERY_NOTIFICATION and payload:
+            return self._set_battery_level(payload[0])
+        return f"Unhandled response 0x{response.command_id:04x} payload={payload.hex(' ')}"
+
+    def _set_battery_level(self, level: int) -> str:
+        if level > 100:
+            return f"Ignored out-of-range battery level {level}"
+        self.battery_level = level
+        return f"Battery level: {level}%"
+
+
+def is_mw75_advertisement(device: BLEDevice, advertisement: AdvertisementData) -> bool:
+    """Scanner filter matching MW75 headsets by advertised name"""
+    name = device.name or advertisement.local_name or ""
+    return MW75_DEVICE_NAME_PATTERN in name.upper()
 
 
 class BLEManager:
@@ -37,6 +132,7 @@ class BLEManager:
     def __init__(self) -> None:
         self.client: BleakClient | None = None
         self.device_name: str | None = None
+        self.device_address: str | None = None
         self.battery_level: int | None = None
         self.logger = get_logger(__name__)
 
@@ -49,28 +145,25 @@ class BLEManager:
         """
         self.logger.info("Scanning for MW75...")
 
-        # Discover BLE devices
-        devices = await BleakScanner.discover(timeout=BLE_DISCOVERY_TIMEOUT)
-        mw75_device = None
-
-        for device in devices:
-            if device.name and MW75_DEVICE_NAME_PATTERN in device.name.upper():
-                self.logger.info(f"Found MW75: {device.name}")
-                mw75_device = device
-                self.device_name = device.name
-                break
-
-        if not mw75_device:
-            self.logger.error("MW75 not found")
+        device = await BleakScanner.find_device_by_filter(
+            is_mw75_advertisement, timeout=BLE_DISCOVERY_TIMEOUT
+        )
+        if device is None:
+            self.logger.error(
+                f"MW75 not found within {BLE_DISCOVERY_TIMEOUT:g}s. Make sure the headset "
+                "is powered on, nearby, and not connected to another app over BLE"
+            )
             return None
 
-        # Execute activation sequence
-        if await self._activate_device(mw75_device):
+        self.device_name = device.name or MW75_DEVICE_NAME_PATTERN
+        self.device_address = device.address
+        self.logger.info(f"Found MW75: {self.device_name} ({device.address})")
+
+        if await self._activate_device(device):
             return self.device_name
-        else:
-            return None
+        return None
 
-    async def _activate_device(self, device: Any) -> bool:
+    async def _activate_device(self, device: BLEDevice) -> bool:
         """
         Execute the MW75 activation sequence
 
@@ -78,95 +171,67 @@ class BLEManager:
             device: BLE device to activate
 
         Returns:
-            True if activation successful, False otherwise
+            True if the commands were sent and the headset did not report a failure
         """
-        # Activation tracking
-        responses = []
-        eeg_enabled = False
-        raw_mode_enabled = False
+        state = ActivationState()
 
         def notification_handler(sender: Any, data: bytearray) -> None:
-            """Handle BLE activation responses"""
-            responses.append(data)
-            hex_data = " ".join(f"{b:02x}" for b in data)
-            self.logger.debug(f"BLE Response: {hex_data}")
-
-            nonlocal eeg_enabled, raw_mode_enabled
-            if len(data) >= 5:
-                cmd_type = data[3]
-                status = data[4]
-                self.logger.debug(f"BLE Command: 0x{cmd_type:02x}, Status: 0x{status:02x}")
-
-                if cmd_type == BLE_EEG_COMMAND and status == BLE_SUCCESS_CODE:
-                    eeg_enabled = True
-                    self.logger.info("EEG mode confirmed enabled")
-                elif cmd_type == BLE_RAW_MODE_COMMAND and status == BLE_SUCCESS_CODE:
-                    raw_mode_enabled = True
-                    self.logger.info("Raw mode confirmed enabled")
-                elif cmd_type == BLE_UNKNOWN_E0_COMMAND:
-                    self.logger.debug(f"Unknown E0 command response: status=0x{status:02x}")
-                elif cmd_type == BLE_BATTERY_COMMAND and status == BLE_SUCCESS_CODE:
-                    # Battery response format: [0x09, 0x9A, 0x03, 0x14, 0xF1, <battery_level>]
-                    if len(data) >= 6:
-                        battery_level = data[5]
-                        self.battery_level = battery_level
-                        self.logger.info(f"Battery level: {battery_level}%")
-                    else:
-                        self.logger.debug(f"Battery command response: status=0x{status:02x}")
-                elif cmd_type == BLE_SUCCESS_CODE:
-                    # Alternative battery response format where success code comes first
-                    # Battery response format: [0x09, 0x9A, 0x03, 0xF1, <battery_level>]
-                    if data[0] == 0x09 and data[1] == 0x9A and data[2] == 0x03:
-                        battery_level = status  # status field contains battery level
-                        self.battery_level = battery_level
-                        self.logger.info(f"Battery level: {battery_level}%")
-                    else:
-                        self.logger.debug(f"Success response: status=0x{status:02x}")
-                else:
-                    self.logger.warning(
-                        f"Unexpected command response: 0x{cmd_type:02x} status=0x{status:02x}"
-                    )
+            """Record a BLE response during activation"""
+            self.logger.debug(f"BLE response: {data.hex(' ')}")
+            response = parse_gaia_response(data)
+            if response is None:
+                return
+            self.logger.debug(state.update(response))
+            if state.battery_level is not None and state.battery_level != self.battery_level:
+                self.battery_level = state.battery_level
+                self.logger.info(f"Battery level: {self.battery_level}%")
 
         try:
-            # Connect to device
             self.client = BleakClient(device)
             await self.client.connect()
             self.logger.info("BLE connected")
 
-            # Setup notifications to receive responses
             await self.client.start_notify(MW75_STATUS_CHAR, notification_handler)
-            self.logger.info("BLE notifications enabled")
+            self.logger.debug("BLE notifications enabled")
 
-            # Send activation sequence with proper timing
             await self._send_activation_sequence()
 
-            # Verify activation
-            self.logger.info(f"Activation Results: EEG={eeg_enabled}, Raw={raw_mode_enabled}")
-            self.logger.debug(f"Total responses: {len(responses)}")
+            self.logger.info(
+                "Activation acknowledgements: "
+                f"EEG={'yes' if state.eeg_acknowledged else 'no'}, "
+                f"raw mode={'yes' if state.raw_mode_acknowledged else 'no'}"
+            )
 
-            # Log all responses for debugging
-            for i, resp in enumerate(responses):
-                hex_data = " ".join(f"{b:02x}" for b in resp)
-                self.logger.debug(f"Response {i + 1}: {hex_data}")
-
-            if not (eeg_enabled and raw_mode_enabled):
-                self.logger.error("BLE activation failed - EEG streaming not properly enabled")
-                await self.client.disconnect()
-                self.client = None
+            if state.raw_mode_failed:
+                self.logger.error(
+                    "The headset reported that EEG streaming could not start. "
+                    "Make sure it is powered on and worn, then try again"
+                )
+                await self._disconnect_client()
                 return False
 
-            self.logger.info("BLE activation confirmed successful")
+            if not (state.eeg_acknowledged and state.raw_mode_acknowledged):
+                # Common and harmless: the headset often streams without acknowledging
+                self.logger.info(
+                    "Not every command was acknowledged; data on the RFCOMM channel will "
+                    "confirm activation"
+                )
             return True
 
         except Exception as e:
             self.logger.error(f"BLE activation error: {e}")
-            if self.client:
-                try:
-                    await self.client.disconnect()
-                except Exception:
-                    pass
-                self.client = None
+            await self._disconnect_client()
             return False
+
+    async def _disconnect_client(self) -> None:
+        """Disconnect the BLE client, ignoring errors"""
+        client, self.client = self.client, None
+        if client is None:
+            return
+        try:
+            await client.disconnect()
+        except Exception as e:
+            self.logger.debug(f"Error disconnecting BLE: {e}")
 
     async def _send_activation_sequence(self) -> None:
         """
@@ -197,7 +262,7 @@ class BLEManager:
         """
         Disconnect BLE connection after activation is complete.
 
-        This is required on macOS Taho (26+) where keeping the BLE connection open
+        This is required on macOS Tahoe (26+) where keeping the BLE connection open
         blocks RFCOMM delegate callbacks from being delivered.
         """
         if not self.client:
@@ -215,7 +280,7 @@ class BLEManager:
 
     async def cleanup(self) -> None:
         """Send disable commands and disconnect from BLE"""
-        # Note: On macOS Taho+, BLE is disconnected after activation, so client may be None
+        # BLE is disconnected after activation, so the client is usually None here
         if not self.client and not self.device_name:
             self.logger.debug("No BLE connection to cleanup")
             return
@@ -229,19 +294,19 @@ class BLEManager:
             await self._reconnect_and_disable()
             return
 
-        # At this point, self.client must be set (type guard for mypy)
-        if not self.client:
-            self.logger.debug("No BLE client to cleanup")
-            return
-
         try:
             await self._send_disable_sequence()
         except Exception as e:
             self.logger.error(f"Error during BLE cleanup: {e}")
+            await self._disconnect_client()
         finally:
-            self.client = None
-            self.device_name = None
-            self.battery_level = None
+            self._forget_device()
+
+    def _forget_device(self) -> None:
+        self.client = None
+        self.device_name = None
+        self.device_address = None
+        self.battery_level = None
 
     async def _send_disable_sequence(self) -> None:
         """Send the disable command sequence to the device"""
@@ -268,22 +333,24 @@ class BLEManager:
             self.logger.warning("Cannot reconnect for cleanup - device name not available")
             return
 
-        try:
-            # Scan for the device
-            self.logger.debug(f"Scanning for {self.device_name} to send disable commands...")
-            devices = await BleakScanner.discover(timeout=BLE_DISCOVERY_TIMEOUT)
-            target_device = None
+        address = self.device_address
+        name = self.device_name.upper()
 
-            for device in devices:
-                if device.name and self.device_name.upper() in device.name.upper():
-                    target_device = device
-                    break
+        def is_activated_device(device: BLEDevice, advertisement: AdvertisementData) -> bool:
+            if address:
+                return device.address == address
+            return name in (device.name or advertisement.local_name or "").upper()
+
+        try:
+            self.logger.debug(f"Scanning for {self.device_name} to send disable commands...")
+            target_device = await BleakScanner.find_device_by_filter(
+                is_activated_device, timeout=BLE_DISCOVERY_TIMEOUT
+            )
 
             if not target_device:
                 self.logger.warning(
                     f"Could not find {self.device_name} for cleanup - device may be out of range"
                 )
-                self.device_name = None
                 return
 
             # Reconnect and send disable commands
@@ -292,12 +359,10 @@ class BLEManager:
             await self.client.connect()
             self.logger.debug("BLE reconnected for cleanup")
 
-            # Send disable sequence
             await self._send_disable_sequence()
 
         except Exception as e:
             self.logger.warning(f"Error during BLE reconnection for cleanup: {e}")
+            await self._disconnect_client()
         finally:
-            self.client = None
-            self.device_name = None
-            self.battery_level = None
+            self._forget_device()

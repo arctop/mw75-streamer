@@ -259,13 +259,40 @@ def test_data_stall_trips_watchdog() -> None:
     assert _connect_with_fake(manager, fake)
 
     with patch(
-        "mw75_streamer.device.windows_rfcomm_manager.time.monotonic",
+        "mw75_streamer.device.stream_watchdog.time.monotonic",
         side_effect=[0.0, DATA_PACKET_TIMEOUT + 1.0],
     ):
         manager.run_until_stopped()
 
     assert manager.stream_error is not None
     assert "No data received" in manager.stream_error
+
+
+def test_stall_without_any_data_is_flagged_with_a_hint() -> None:
+    fake = TimeoutSocket()
+    manager = RFCOMMManager("MW75 Neuro", lambda data: None)
+    assert _connect_with_fake(manager, fake)
+    assert manager.check_stream()
+
+    with patch(
+        "mw75_streamer.device.stream_watchdog.time.monotonic",
+        side_effect=[0.0, DATA_PACKET_TIMEOUT + 1.0],
+    ):
+        manager.run_until_stopped()
+
+    assert manager.stream_stalled
+    assert not manager.check_stream()
+    assert manager.stream_error is not None and "worn" in manager.stream_error
+
+
+def test_peer_disconnect_is_not_a_stall() -> None:
+    manager = RFCOMMManager("MW75 Neuro", lambda data: None)
+    assert _connect_with_fake(manager, FakeSocket([b"first"]))
+
+    manager.run_until_stopped()
+
+    assert not manager.stream_stalled
+    assert not manager.check_stream()
 
 
 def test_stop_terminates_receive_loop_from_another_thread() -> None:

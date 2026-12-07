@@ -71,9 +71,9 @@ class MW75Device:
                 self.logger.error("BLE activation failed")
                 return False
 
-            # Step 1.5: Disconnect BLE before RFCOMM (macOS Taho compatibility)
-            # On macOS 26+ (Taho), keeping BLE connected blocks RFCOMM delegate callbacks
-            self.logger.info("Disconnecting BLE (required for RFCOMM on macOS Taho)...")
+            # Step 1.5: Disconnect BLE before RFCOMM
+            # On macOS 26+ (Tahoe), keeping BLE connected blocks RFCOMM delegate callbacks
+            self.logger.info("Disconnecting BLE before opening the RFCOMM data channel...")
             await self.ble_manager.disconnect_after_activation()
 
             # Wait for Bluetooth stack to settle after BLE disconnection
@@ -93,9 +93,10 @@ class MW75Device:
             self.logger.info("Starting data streaming loop...")
             self.rfcomm_manager.run_until_stopped()
 
-            # The Windows manager records peer disconnects, read failures, and
-            # data stalls; treat those as a failed session so the CLI exits non-zero
-            stream_error = getattr(self.rfcomm_manager, "stream_error", None)
+            # The RFCOMM managers record a channel closed by the device, read
+            # failures and data stalls; report those as a failed session so the
+            # CLI exits non-zero
+            stream_error = self.rfcomm_manager.stream_error
             if stream_error:
                 self.logger.error(f"Data streaming ended unexpectedly: {stream_error}")
                 return False

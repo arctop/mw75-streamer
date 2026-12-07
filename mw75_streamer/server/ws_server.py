@@ -694,9 +694,9 @@ class MW75WebSocketServer:
 
             print(f"MW75 device found: {device_name}")
 
-            # Disconnect BLE before RFCOMM (macOS Taho compatibility)
+            # Disconnect BLE before RFCOMM (required on macOS 26 Tahoe and later)
             print("Activating EEG mode...")
-            self.logger.info("Disconnecting BLE (required for RFCOMM on macOS Taho)...")
+            self.logger.info("Disconnecting BLE before opening the RFCOMM data channel...")
             await self.device.ble_manager.disconnect_after_activation()
             await asyncio.sleep(0.5)
 
@@ -907,22 +907,36 @@ class MW75WebSocketServer:
         if not self.device or not self.device.rfcomm_manager:
             return
 
+        rfcomm_manager = self.device.rfcomm_manager
         if NSRunLoop is None:
-            rfcomm_manager = self.device.rfcomm_manager
             await asyncio.get_running_loop().run_in_executor(None, rfcomm_manager.run_until_stopped)
-            stream_error = getattr(rfcomm_manager, "stream_error", None)
-            if stream_error:
-                self.logger.error(f"Data streaming ended unexpectedly: {stream_error}")
-            return
+        else:
+            runloop = NSRunLoop.currentRunLoop()
+            while not rfcomm_manager.should_stop:
+                # Run NSRunLoop for 1ms to process RFCOMM events
+                runloop.runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.001))
+                # Stop on a channel closed by the device or a data stall
+                if not rfcomm_manager.check_stream():
+                    break
+                # Yield to asyncio event loop
+                await asyncio.sleep(0)
 
-        runloop = NSRunLoop.currentRunLoop()
+        if rfcomm_manager.stream_error:
+            await self._report_stream_error(
+                rfcomm_manager.stream_error, stalled=rfcomm_manager.stream_stalled
+            )
 
-        while not self.device.rfcomm_manager.should_stop:
-            # Run NSRunLoop for 1ms to process RFCOMM events
-            runloop.runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.001))
-
-            # Yield to asyncio event loop
-            await asyncio.sleep(0)
+    async def _report_stream_error(self, stream_error: str, stalled: bool) -> None:
+        """Tell clients that the device's data stream ended unexpectedly"""
+        self.logger.error(f"Data streaming ended unexpectedly: {stream_error}")
+        await self._broadcast_message(
+            msg_type="error",
+            data={
+                "message": f"Device data stream ended: {stream_error}",
+                "code": "DATA_STREAM_TIMEOUT" if stalled else "DEVICE_ERROR",
+                "timestamp": time.time(),
+            },
+        )
 
     async def _disconnect_device(self) -> None:
         """Disconnect from MW75 device"""
