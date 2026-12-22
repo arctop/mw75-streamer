@@ -56,7 +56,7 @@ make check              # everything CI checks: format, lint, type checks (macOS
 make format             # apply Ruff formatting and safe lint fixes
 make test               # run the tests
 make coverage           # tests with a coverage report
-make docs               # build the Sphinx docs into docs/api/
+make docs               # build the Sphinx docs into docs/api/ (needs Python 3.13+; uv recreates an older .venv)
 make build              # build the sdist and wheel into dist/
 uv run mw75-streamer --mock --browser   # try your changes without hardware
 ```

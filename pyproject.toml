@@ -76,11 +76,12 @@ docs = [
 [tool.uv]
 default-groups = ["dev"]
 
-# The docs toolchain pulls in soupsieve (furo -> beautifulsoup4), whose releases
-# without known vulnerabilities need Python 3.11.5+. Without this setting the lock
-# would also pin a vulnerable soupsieve for Python 3.11.0-3.11.4.
+# The docs toolchain needs Python 3.13+: older Pythons can only get Sphinx releases
+# that cap docutils below 0.23, and docutils before 0.23.1 has known vulnerabilities.
+# Without this setting the lock would also pin a vulnerable docutils (Python < 3.13)
+# and soupsieve (Python < 3.11.5). The package itself still supports Python 3.11+.
 [tool.uv.dependency-groups]
-docs = { requires-python = ">=3.11.5" }
+docs = { requires-python = ">=3.13" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["mw75_streamer"]
