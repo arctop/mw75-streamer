@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-22
+
+The streamer, servers and dashboard are unchanged from 1.2.0.
+
+### Security
+
+- Documentation toolchain: docutils is updated to 0.23.2, which fixes CVE-2026-144963 (TeX injection in the LaTeX writer) and CVE-2026-144966 (cross-site scripting through image alt text). docutils is used only to build the documentation and was never installed with `mw75-streamer`, so users of the package were not affected.
+
+### Changed
+
+- Building the documentation needs Python 3.13 or newer. The package still supports Python 3.11 and newer.
+
 ## [1.2.0] - 2026-12-07
 
 ### Changed
@@ -68,6 +80,7 @@ All notable changes to this project are documented here. The format follows
 Last release before this changelog. See the
 [GitHub releases](https://github.com/arctop/mw75-streamer/releases) for earlier versions.
 
+[1.2.1]: https://github.com/arctop/mw75-streamer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/arctop/mw75-streamer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/arctop/mw75-streamer/compare/v1.0.8...v1.1.0
 [1.0.8]: https://github.com/arctop/mw75-streamer/releases/tag/v1.0.8
